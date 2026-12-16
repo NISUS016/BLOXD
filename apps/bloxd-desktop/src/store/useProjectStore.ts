@@ -13,6 +13,7 @@ import {
   NodeKind,
   NodeLayout,
   ProjectSnapshot,
+  QueuedTask,
   TaskQueue,
   Viewport,
 } from "../bindings";
@@ -31,8 +32,48 @@ export type PlacementKind = "node" | "sticky";
 
 const WIRE_STYLE_KEY = "bloxd.wireStyle";
 const CLI_TEMPLATE_KEY = "bloxd.cliCommandTemplate";
-const DEFAULT_CLI_TEMPLATE =
+const LEGACY_DEFAULT_CLI_TEMPLATE =
   'wt.exe -d "{{project_dir}}" cmd /k claude "Read {{prompt_file}} and implement it"';
+
+export const CLI_PRESETS = [
+  {
+    id: "agy-terminal",
+    label: "Antigravity (Terminal)",
+    template:
+      'wt.exe -d "{{project_dir}}" cmd /k agy --mode auto -i "Read {{prompt_file}} and execute it"',
+  },
+  {
+    id: "agy-headless",
+    label: "Antigravity (Headless)",
+    template: 'agy -p --mode auto "Read {{prompt_file}} and execute it"',
+  },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    template:
+      'wt.exe -d "{{project_dir}}" cmd /k opencode run --auto -f "{{prompt_file}}" "Follow the instructions in the attached prompt file."',
+  },
+  {
+    id: "claude",
+    label: "Claude Code",
+    template:
+      'wt.exe -d "{{project_dir}}" cmd /k claude "Read {{prompt_file}} and execute it"',
+  },
+] as const;
+
+const DEFAULT_CLI_TEMPLATE = CLI_PRESETS[0].template;
+
+function loadInitialCliTemplate(): string {
+  try {
+    const saved = localStorage.getItem(CLI_TEMPLATE_KEY);
+    if (saved && saved.trim() && saved !== LEGACY_DEFAULT_CLI_TEMPLATE) {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_CLI_TEMPLATE;
+}
 
 function loadInitialWireStyle(): WireStyle {
   try {
@@ -44,16 +85,6 @@ function loadInitialWireStyle(): WireStyle {
     // ignore storage errors
   }
   return "ortho";
-}
-
-function loadInitialCliTemplate(): string {
-  try {
-    const saved = localStorage.getItem(CLI_TEMPLATE_KEY);
-    if (saved && saved.trim()) return saved;
-  } catch {
-    // ignore
-  }
-  return DEFAULT_CLI_TEMPLATE;
 }
 
 export interface ToastState {
@@ -127,6 +158,7 @@ interface ProjectState {
   cancelQueuedTask: (taskId: string) => Promise<void>;
   clearDoneTasks: () => Promise<void>;
   runNodesInCli: (nodeIds: string[], extraPrompt?: string) => Promise<void>;
+  runQueuedTaskInCli: (task: QueuedTask) => Promise<void>;
   addStickyNode: (pos?: { x: number; y: number }) => BloxdNode | null;
   addImageNode: (
     bytes: number[],
@@ -134,7 +166,7 @@ interface ProjectState {
     title?: string,
     pos?: { x: number; y: number }
   ) => Promise<BloxdNode | null>;
-  crystallizeMoodboard: (mode: "copy" | "queue") => Promise<void>;
+  crystallizeMoodboard: (mode: "cli" | "copy" | "queue") => Promise<void>;
   startPlacement: (mode: PlacementKind, cursor?: { x: number; y: number }) => void;
   cancelPlacement: () => void;
   setInlineEditNodeId: (nodeId: string | null) => void;
@@ -623,10 +655,29 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       try {
         const tpl = get().cliCommandTemplate;
         await commands.dispatchCliTask(tpl, nodeIds, extraPrompt);
-        triggerToast("Launched local CLI task in terminal", "success");
+        triggerToast("Launched local CLI task", "success");
       } catch (err) {
         triggerToast(
           err instanceof Error ? err.message : "Failed to launch CLI task",
+          "error"
+        );
+      }
+    },
+
+    runQueuedTaskInCli: async (task) => {
+      try {
+        const tpl = get().cliCommandTemplate;
+        const prompt = [
+          `Queued Task ID: ${task.id}`,
+          `If using the bloxd MCP server, first call \`claim_task\` with \`task_id: "${task.id}"\`, execute the instructions below, and finish by calling \`complete_task\` with \`task_id: "${task.id}"\`.`,
+          "",
+          task.prompt,
+        ].join("\n");
+        await commands.dispatchCliTask(tpl, task.node_ids, prompt);
+        triggerToast(`Launched task "${task.id}" in CLI`, "success");
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to launch queued task",
           "error"
         );
       }
@@ -748,22 +799,26 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     },
 
     crystallizeMoodboard: async (mode) => {
-      const { graph, currentParentId, viewMode } = get();
+      const { graph, currentParentId, viewMode, cliCommandTemplate } = get();
       if (!graph) return;
       const scopeParent = viewMode === "nested" ? currentParentId : null;
       try {
         const prompt = await commands.exportCrystallizePrompt(scopeParent);
-        if (mode === "copy") {
+        const moodIds = graph.nodes
+          .filter(
+            (n) =>
+              (n.kind === "sticky" || n.kind === "image") &&
+              (scopeParent === null || n.parent_id === scopeParent)
+          )
+          .map((n) => n.id);
+
+        if (mode === "cli") {
+          await commands.dispatchCliTask(cliCommandTemplate, moodIds, prompt);
+          triggerToast("Launched Crystallize in CLI", "success");
+        } else if (mode === "copy") {
           await navigator.clipboard.writeText(prompt);
           triggerToast("Copied Crystallize Moodboard prompt", "success");
         } else {
-          const moodIds = graph.nodes
-            .filter(
-              (n) =>
-                (n.kind === "sticky" || n.kind === "image") &&
-                (scopeParent === null || n.parent_id === scopeParent)
-            )
-            .map((n) => n.id);
           await commands.enqueueTask(moodIds, prompt);
           const queue = await commands.getTaskQueue();
           set({ taskQueue: queue });

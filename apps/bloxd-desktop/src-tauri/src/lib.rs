@@ -287,8 +287,13 @@ fn dispatch_cli_task(
 ) -> Result<String, String> {
     let dir = current_project_dir(&state)?;
     let graph = load_graph(&dir).map_err(|e| e.to_string())?;
-    let compiled =
+    let mut compiled =
         compile_task_prompt(&dir, &graph, &node_ids, &extra_prompt).map_err(|e| e.to_string())?;
+    compiled.push_str(
+        "\n## Execution Mode\n\
+         - If the `bloxd` MCP server is available in this CLI, use `propose_node` / `propose_edge` / `set_active_focus` / `log_activity` (and `claim_task` / `complete_task` if a Queued Task ID is specified).\n\
+         - Otherwise, read `.bloxd/AGENTS.md` and update `.bloxd/graph.yaml` (using `proposed: true` on new proposals, never modifying `.bloxd/layout.json`) and `.bloxd/specs/*.md` directly, opening any `.bloxd/assets/*` image paths as needed.\n",
+    );
 
     // Write prompt to OS temp dir so we avoid Windows CLI length limits and keep .bloxd/ & Git clean
     let millis = SystemTime::now()
@@ -307,10 +312,12 @@ fn dispatch_cli_task(
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        Command::new("cmd")
-            .raw_arg(format!("/C {expanded}"))
-            .current_dir(&dir)
-            .spawn()
+        let mut cmd = Command::new("cmd");
+        cmd.raw_arg(format!("/C {expanded}")).current_dir(&dir);
+        if !expanded.trim_start().to_ascii_lowercase().starts_with("cmd ") {
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.spawn()
             .map_err(|e| format!("failed to launch CLI task: {e}"))?;
     }
 

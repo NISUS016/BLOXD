@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { TaskStatus } from "../bindings";
-import { useProjectStore } from "../store/useProjectStore";
+import { CLI_PRESETS, useProjectStore } from "../store/useProjectStore";
 
 const STATUS_BADGE: Record<TaskStatus, string> = {
   pending: "border-slate-600 bg-slate-800 text-slate-300",
@@ -21,6 +21,7 @@ export function QueueDrawer({
     setCliCommandTemplate,
     cancelQueuedTask,
     clearDoneTasks,
+    runQueuedTaskInCli,
     jumpToNode,
   } = useProjectStore();
 
@@ -65,19 +66,41 @@ export function QueueDrawer({
       </div>
 
       {showCliConfig && (
-        <div className="mb-3 rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-[11px]">
-          <div className="mb-1 font-medium text-slate-300">
-            CLI Command Template
+        <div className="mb-3 space-y-2 rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-[11px]">
+          <div className="flex flex-wrap gap-1">
+            {CLI_PRESETS.map((preset) => {
+              const active = cliCommandTemplate === preset.template;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setCliCommandTemplate(preset.template)}
+                  className={`cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                    active
+                      ? "border-blue-500/60 bg-blue-500/20 text-blue-200"
+                      : "border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
           </div>
-          <input
-            type="text"
-            value={cliCommandTemplate}
-            onChange={(e) => setCliCommandTemplate(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[10px] text-slate-100 outline-none focus:border-blue-500"
-          />
-          <p className="mt-1 text-[10px] text-slate-500">
-            Placeholders: <code>{"{{project_dir}}"}</code>,{" "}
-            <code>{"{{prompt_file}}"}</code> (temp file)
+          <div>
+            <div className="mb-1 font-medium text-slate-300">
+              CLI Command Template
+            </div>
+            <input
+              type="text"
+              value={cliCommandTemplate}
+              onChange={(e) => setCliCommandTemplate(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[10px] text-slate-100 outline-none focus:border-blue-500"
+            />
+          </div>
+          <p className="text-[10px] leading-snug text-slate-500">
+            Vars: <code>{"{{project_dir}}"}</code>, <code>{"{{prompt_file}}"}</code>. CLIs with{" "}
+            <code>bloxd-mcp</code> registered get live focus & proposals; others still sync via{" "}
+            <code>.bloxd/AGENTS.md</code>.
           </p>
         </div>
       )}
@@ -109,13 +132,23 @@ export function QueueDrawer({
                     </span>
                   )}
                   {task.status === "pending" && (
-                    <button
-                      type="button"
-                      onClick={() => cancelQueuedTask(task.id)}
-                      className="cursor-pointer text-[10px] text-slate-400 hover:text-rose-300"
-                    >
-                      Cancel
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void runQueuedTaskInCli(task)}
+                        title="Launch this queued task immediately in the configured CLI"
+                        className="cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                      >
+                        Run in CLI
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cancelQueuedTask(task.id)}
+                        className="cursor-pointer text-[10px] text-slate-400 hover:text-rose-300"
+                      >
+                        Cancel
+                      </button>
+                    </>
                   )}
                 </div>
               </div>

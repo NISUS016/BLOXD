@@ -1618,7 +1618,7 @@ function CanvasInner() {
               label: "Crystallize",
               icon: RadialIcons.sparkle,
               tone: "accent",
-              onSelect: () => void crystallizeMoodboard("copy"),
+              onSelect: () => void crystallizeMoodboard("cli"),
             }
           : {
               id: "auto-layout",
@@ -1737,7 +1737,7 @@ function CanvasInner() {
               label: "Crystallize",
               icon: RadialIcons.sparkle,
               tone: "accent",
-              onSelect: () => void crystallizeMoodboard("copy"),
+              onSelect: () => void crystallizeMoodboard("cli"),
             },
             {
               id: "queue",

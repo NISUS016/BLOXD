@@ -338,6 +338,16 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                           <button
                             type="button"
                             onClick={() => {
+                              crystallizeMoodboard("cli");
+                              setCrystallizeOpen(false);
+                            }}
+                            className="cursor-pointer rounded-md bg-emerald-600 px-2.5 py-1.5 text-left font-medium text-white hover:bg-emerald-500"
+                          >
+                            Run in CLI Now
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
                               crystallizeMoodboard("queue");
                               setCrystallizeOpen(false);
                             }}
