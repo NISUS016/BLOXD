@@ -42,6 +42,8 @@ const KIND_COLORS: Record<NodeKind, string> = {
   flow_step: "#ec4899",
   task: "#f59e0b",
   note: "#64748b",
+  sticky: "#fbbf24",
+  image: "#38bdf8",
 };
 
 export function ObsidianGraph() {

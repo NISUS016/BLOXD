@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { commands, ProjectSnapshot } from "./bindings";
+import { AgentState, commands, ProjectSnapshot, TaskQueue } from "./bindings";
 import { ArchitectureCanvas } from "./canvas/ArchitectureCanvas";
 import { ObsidianGraph } from "./canvas/ObsidianGraph";
 import { AddNodeModal } from "./components/AddNodeModal";
@@ -22,6 +22,8 @@ export function App() {
     selectedNodeIds,
     openProject,
     applyExternalSnapshot,
+    applyExternalAgentState,
+    applyExternalQueue,
     ascendLayer,
     goBackLayer,
     goForwardLayer,
@@ -46,16 +48,30 @@ export function App() {
 
   // Listen for live `.bloxd/` edits from AI agents on disk
   useEffect(() => {
-    const unlistenPromise = listen<ProjectSnapshot>(
+    const unlistenGraph = listen<ProjectSnapshot>(
       "bloxd://graph-updated",
       (event) => {
         applyExternalSnapshot(event.payload);
       }
     );
+    const unlistenAgent = listen<AgentState>(
+      "bloxd://agent-state-updated",
+      (event) => {
+        applyExternalAgentState(event.payload);
+      }
+    );
+    const unlistenQueue = listen<TaskQueue>(
+      "bloxd://queue-updated",
+      (event) => {
+        applyExternalQueue(event.payload);
+      }
+    );
     return () => {
-      unlistenPromise.then((unlisten) => unlisten());
+      unlistenGraph.then((fn) => fn());
+      unlistenAgent.then((fn) => fn());
+      unlistenQueue.then((fn) => fn());
     };
-  }, [applyExternalSnapshot]);
+  }, [applyExternalSnapshot, applyExternalAgentState, applyExternalQueue]);
 
   // Global keyboard & Mouse4/Mouse5 navigation shortcuts
   useEffect(() => {

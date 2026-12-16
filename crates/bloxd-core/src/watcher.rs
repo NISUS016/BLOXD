@@ -14,6 +14,14 @@ const DEBOUNCE_MS: u64 = 250;
 const LOAD_RETRIES: usize = 3;
 const LOAD_RETRY_BACKOFF_MS: u64 = 50;
 
+/// Typed change categories emitted by `ProjectWatcher`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchKind {
+    Graph,
+    AgentState,
+    Queue,
+}
+
 /// Attempts to load `.bloxd/graph.yaml` with up to 3 retries (50 ms backoff) to ride out brief Windows file locks.
 pub fn load_graph_with_retry(project_dir: &Path) -> Result<Graph, BloxdError> {
     let mut last_err = None;
@@ -31,17 +39,29 @@ pub fn load_graph_with_retry(project_dir: &Path) -> Result<Graph, BloxdError> {
     Err(last_err.expect("retry loop executes at least once"))
 }
 
-/// Watches `.bloxd/graph.yaml` and `.bloxd/specs/` and invokes `on_change` after a 250 ms debounce.
+/// Watches `.bloxd/` files (`graph.yaml`, `specs/`, `.agent-state.json`, `queue.yaml`) with 250 ms debounce.
 pub struct ProjectWatcher {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl ProjectWatcher {
-    /// Starts watching `.bloxd/` inside `project_dir`.
+    /// Starts watching `.bloxd/` and invokes `on_change` for semantic graph/spec edits only.
     pub fn start<F>(project_dir: &Path, on_change: F) -> Result<Self, BloxdError>
     where
         F: Fn() + Send + 'static,
+    {
+        Self::start_typed(project_dir, move |kind| {
+            if kind == WatchKind::Graph {
+                on_change();
+            }
+        })
+    }
+
+    /// Starts watching `.bloxd/` and emits independent `WatchKind` channels after 250 ms debounce.
+    pub fn start_typed<F>(project_dir: &Path, on_change: F) -> Result<Self, BloxdError>
+    where
+        F: Fn(WatchKind) + Send + 'static,
     {
         let bloxd_root = project_dir.join(".bloxd");
         let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
@@ -63,7 +83,9 @@ impl ProjectWatcher {
 
         let handle = thread::spawn(move || {
             let _watcher = watcher;
-            let mut dirty = false;
+            let mut dirty_graph = false;
+            let mut dirty_agent = false;
+            let mut dirty_queue = false;
 
             loop {
                 if stop_thread.load(Ordering::Relaxed) {
@@ -72,23 +94,35 @@ impl ProjectWatcher {
 
                 match rx.recv_timeout(Duration::from_millis(DEBOUNCE_MS)) {
                     Ok(Ok(event)) => {
-                        let is_semantic = event.paths.iter().any(|p| {
+                        for p in &event.paths {
                             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
                             if name == "layout.json" || name.ends_with(".tmp") {
-                                return false;
+                                continue;
                             }
-                            name == "graph.yaml"
+                            if name == ".agent-state.json" {
+                                dirty_agent = true;
+                            } else if name == "queue.yaml" {
+                                dirty_queue = true;
+                            } else if name == "graph.yaml"
                                 || p.components().any(|c| c.as_os_str() == "specs")
-                        });
-                        if is_semantic {
-                            dirty = true;
+                            {
+                                dirty_graph = true;
+                            }
                         }
                     }
                     Ok(Err(_)) => {}
                     Err(RecvTimeoutError::Timeout) => {
-                        if dirty {
-                            dirty = false;
-                            on_change();
+                        if dirty_graph {
+                            dirty_graph = false;
+                            on_change(WatchKind::Graph);
+                        }
+                        if dirty_agent {
+                            dirty_agent = false;
+                            on_change(WatchKind::AgentState);
+                        }
+                        if dirty_queue {
+                            dirty_queue = false;
+                            on_change(WatchKind::Queue);
                         }
                     }
                     Err(RecvTimeoutError::Disconnected) => break,

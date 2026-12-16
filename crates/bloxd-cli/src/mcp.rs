@@ -1,7 +1,8 @@
-use crate::prompts::MAP_REPO_PROMPT;
+use crate::prompts::{CRYSTALLIZE_MOODBOARD_PROMPT, MAP_REPO_PROMPT};
 use bloxd_core::drift::{check_git_drift, mark_nodes_synced};
 use bloxd_core::{
-    init_or_open_project, load_graph, read_node_spec, save_graph, write_node_spec, Edge, EdgeKind,
+    claim_task, complete_task, get_next_pending_task, init_or_open_project, load_graph,
+    log_activity, read_node_spec, save_graph, set_active_focus, write_node_spec, Edge, EdgeKind,
     Graph, Node, NodeKind, Status,
 };
 use serde_json::{json, Value};
@@ -69,7 +70,7 @@ fn tools_schema() -> Value {
                 "properties": {
                     "id": { "type": "string" },
                     "title": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["system", "service", "module", "flow_step", "task", "note"] },
+                    "kind": { "type": "string", "enum": ["system", "service", "module", "flow_step", "task", "note", "sticky", "image"] },
                     "parent_id": { "type": ["string", "null"] },
                     "status": { "type": "string", "enum": ["planned", "in_progress", "blocked", "done"] },
                     "summary": { "type": "string" },
@@ -144,7 +145,7 @@ fn tools_schema() -> Value {
                 "properties": {
                     "id": { "type": "string" },
                     "title": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["system", "service", "module", "flow_step", "task", "note"] },
+                    "kind": { "type": "string", "enum": ["system", "service", "module", "flow_step", "task", "note", "sticky", "image"] },
                     "parent_id": { "type": ["string", "null"] },
                     "summary": { "type": "string" },
                     "linked_files": { "type": "array", "items": { "type": "string" } },
@@ -166,6 +167,66 @@ fn tools_schema() -> Value {
                     "label": { "type": ["string", "null"] },
                     "kind": { "type": "string", "enum": ["data_flow", "dependency", "sequence", "triggers"] },
                     "proposal_note": { "type": ["string", "null"] }
+                }
+            }
+        },
+        {
+            "name": "set_active_focus",
+            "description": "Sets or clears the live agent focus beacon on a node in gitignored .bloxd/.agent-state.json.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["agent_name"],
+                "properties": {
+                    "agent_name": { "type": "string" },
+                    "node_id": { "type": ["string", "null"], "description": "Node ID to highlight, or omit/null to clear focus." },
+                    "message": { "type": ["string", "null"] }
+                }
+            }
+        },
+        {
+            "name": "log_activity",
+            "description": "Appends a concise action entry (capped at 30) to gitignored .bloxd/.agent-state.json.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["agent_name", "summary"],
+                "properties": {
+                    "agent_name": { "type": "string" },
+                    "node_id": { "type": ["string", "null"] },
+                    "summary": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "get_next_task",
+            "description": "Returns the oldest pending task from .bloxd/queue.yaml along with compiled scoped context.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_name": { "type": ["string", "null"] }
+                }
+            }
+        },
+        {
+            "name": "claim_task",
+            "description": "Marks a task in .bloxd/queue.yaml as claimed and sets active presence focus on its first node.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["task_id", "agent_name"],
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "agent_name": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "complete_task",
+            "description": "Marks a queued task done in .bloxd/queue.yaml, logs activity, and clears active presence focus.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "summary": { "type": ["string", "null"] }
                 }
             }
         }
@@ -225,6 +286,15 @@ fn call_tool(project_dir: &Path, name: &str, args: &Value) -> Result<Value, Stri
                         if let Some(note) = &n.proposal_note {
                             obj["proposal_note"] = json!(note);
                         }
+                    }
+                    if matches!(n.kind, NodeKind::Sticky | NodeKind::Image) && !n.summary.is_empty() {
+                        obj["summary"] = json!(n.summary);
+                    }
+                    if let Some(asset) = &n.asset_path {
+                        obj["asset_path"] = json!(asset);
+                    }
+                    if let Some(color) = &n.sticky_color {
+                        obj["sticky_color"] = json!(color);
                     }
                     obj
                 })
@@ -310,17 +380,11 @@ fn call_tool(project_dir: &Path, name: &str, args: &Value) -> Result<Value, Stri
                 if let Some(sum) = args.get("summary").and_then(|v| v.as_str()) {
                     existing.summary = sum.to_string();
                 }
-                if let Some(files) = args.get("linked_files").and_then(|v| v.as_array()) {
-                    existing.linked_files = files
-                        .iter()
-                        .filter_map(|f| f.as_str().map(|s| s.to_string()))
-                        .collect();
+                if let Some(files) = parse_string_list(args, "linked_files") {
+                    existing.linked_files = files;
                 }
-                if let Some(cons) = args.get("constraints").and_then(|v| v.as_array()) {
-                    existing.constraints = cons
-                        .iter()
-                        .filter_map(|c| c.as_str().map(|s| s.to_string()))
-                        .collect();
+                if let Some(cons) = parse_string_list(args, "constraints") {
+                    existing.constraints = cons;
                 }
             } else {
                 let parent_id = args
@@ -353,6 +417,8 @@ fn call_tool(project_dir: &Path, name: &str, args: &Value) -> Result<Value, Stri
                     synced_commit: None,
                     proposed: false,
                     proposal_note: None,
+                    asset_path: None,
+                    sticky_color: None,
                 });
             }
 
@@ -566,6 +632,8 @@ fn call_tool(project_dir: &Path, name: &str, args: &Value) -> Result<Value, Stri
                     synced_commit: None,
                     proposed: true,
                     proposal_note,
+                    asset_path: None,
+                    sticky_color: None,
                 });
             }
 
@@ -644,6 +712,83 @@ fn call_tool(project_dir: &Path, name: &str, args: &Value) -> Result<Value, Stri
             Ok(json!({ "ok": true, "id": edge_id, "proposed": true }))
         }
 
+        "set_active_focus" => {
+            let agent_name = args
+                .get("agent_name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing agent_name".to_string())?;
+            let node_id = args
+                .get("node_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let message = args
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let state = set_active_focus(project_dir, agent_name, node_id, message)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::to_value(state).map_err(|e| e.to_string())?)
+        }
+
+        "log_activity" => {
+            let agent_name = args
+                .get("agent_name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing agent_name".to_string())?;
+            let node_id = args
+                .get("node_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let summary = args
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing summary".to_string())?;
+            let state = log_activity(project_dir, agent_name, node_id, summary)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::to_value(state).map_err(|e| e.to_string())?)
+        }
+
+        "get_next_task" => {
+            let graph = load_graph(project_dir).map_err(|e| e.to_string())?;
+            match get_next_pending_task(project_dir, &graph).map_err(|e| e.to_string())? {
+                Some((task, compiled_context)) => Ok(json!({
+                    "has_task": true,
+                    "task": task,
+                    "compiled_context": compiled_context,
+                })),
+                None => Ok(json!({
+                    "has_task": false,
+                    "task": null,
+                })),
+            }
+        }
+
+        "claim_task" => {
+            let task_id = args
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing task_id".to_string())?;
+            let agent_name = args
+                .get("agent_name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing agent_name".to_string())?;
+            let task = claim_task(project_dir, task_id, agent_name).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true, "task": task }))
+        }
+
+        "complete_task" => {
+            let task_id = args
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing task_id".to_string())?;
+            let summary = args
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let task = complete_task(project_dir, task_id, summary).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true, "task": task }))
+        }
+
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -713,6 +858,10 @@ pub fn handle_request(project_dir: &Path, req: &Value) -> Option<Value> {
                     {
                         "name": "map_repo",
                         "description": "Guide the AI agent to scan the repository and populate .bloxd/ nested architecture."
+                    },
+                    {
+                        "name": "crystallize_moodboard",
+                        "description": "Synthesize sticky/image moodboard nodes into translucent Ghost-Node proposals."
                     }
                 ]
             }),
@@ -731,6 +880,22 @@ pub fn handle_request(project_dir: &Path, req: &Value) -> Option<Value> {
                                 "content": {
                                     "type": "text",
                                     "text": MAP_REPO_PROMPT
+                                }
+                            }
+                        ]
+                    }),
+                )
+            } else if name == "crystallize_moodboard" {
+                ok_response(
+                    id,
+                    json!({
+                        "description": "Crystallize moodboard nodes into Ghost-Node proposals",
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": {
+                                    "type": "text",
+                                    "text": CRYSTALLIZE_MOODBOARD_PROMPT
                                 }
                             }
                         ]

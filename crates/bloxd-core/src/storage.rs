@@ -1,5 +1,7 @@
 use crate::agents_md::generate_agents_md;
 use crate::model::{ChecklistProgress, Graph, Layout, NodeLayout, ProjectSnapshot};
+use crate::presence::ensure_bloxd_gitignore;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -12,6 +14,7 @@ const GRAPH_FILE: &str = "graph.yaml";
 const LAYOUT_FILE: &str = "layout.json";
 const AGENTS_FILE: &str = "AGENTS.md";
 const SPECS_DIR: &str = "specs";
+const ASSETS_DIR: &str = "assets";
 
 /// Errors returned by `.bloxd/` storage operations.
 #[derive(Debug, Error)]
@@ -24,16 +27,22 @@ pub enum BloxdError {
     Json(#[from] serde_json::Error),
     #[error("invalid node id: {0}")]
     InvalidNodeId(String),
+    #[error("invalid asset path: {0}")]
+    InvalidAssetPath(String),
     #[error("not found: {0}")]
     NotFound(String),
 }
 
-fn bloxd_dir(project_dir: &Path) -> PathBuf {
+pub(crate) fn bloxd_dir(project_dir: &Path) -> PathBuf {
     project_dir.join(BLOXD_DIR)
 }
 
 fn specs_dir(project_dir: &Path) -> PathBuf {
     bloxd_dir(project_dir).join(SPECS_DIR)
+}
+
+fn assets_dir(project_dir: &Path) -> PathBuf {
+    bloxd_dir(project_dir).join(ASSETS_DIR)
 }
 
 /// Validates that `node_id` is a safe single-segment filename stem (no path traversal).
@@ -51,7 +60,7 @@ fn validate_node_id(node_id: &str) -> Result<(), BloxdError> {
 }
 
 /// Atomically writes `bytes` to `target` by creating a temporary file in the same directory and persisting it.
-fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), BloxdError> {
+pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), BloxdError> {
     let parent = target.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent dir")
     })?;
@@ -75,6 +84,7 @@ pub fn init_or_open_project(project_dir: &Path) -> Result<ProjectSnapshot, Bloxd
 
     let root = bloxd_dir(project_dir);
     fs::create_dir_all(specs_dir(project_dir))?;
+    ensure_bloxd_gitignore(project_dir)?;
 
     let graph_path = root.join(GRAPH_FILE);
     let graph = if graph_path.exists() {
@@ -407,6 +417,102 @@ pub fn reject_all_proposals(graph: &mut Graph, layout: Option<&mut Layout>) -> u
     }
 
     removed_node_count + removed_edge_count
+}
+
+fn sanitize_image_ext(ext: &str) -> Result<&'static str, BloxdError> {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    match lower.as_str() {
+        "png" => Ok("png"),
+        "jpg" | "jpeg" => Ok("jpg"),
+        "webp" => Ok("webp"),
+        "gif" => Ok("gif"),
+        other => Err(BloxdError::InvalidAssetPath(format!(
+            "unsupported image extension: {other}"
+        ))),
+    }
+}
+
+fn mime_for_asset_name(file_name: &str) -> &'static str {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "image/png",
+    }
+}
+
+fn resolve_asset_file(project_dir: &Path, asset_path: &str) -> Result<PathBuf, BloxdError> {
+    let rel = asset_path
+        .strip_prefix("assets/")
+        .ok_or_else(|| BloxdError::InvalidAssetPath(asset_path.to_string()))?;
+    if rel.is_empty()
+        || rel == "."
+        || rel == ".."
+        || rel.contains('/')
+        || rel.contains('\\')
+        || rel.contains('\0')
+    {
+        return Err(BloxdError::InvalidAssetPath(asset_path.to_string()));
+    }
+    let dir = assets_dir(project_dir);
+    fs::create_dir_all(&dir)?;
+    let target = dir.join(rel);
+    if target.exists() {
+        let canon_dir = dir.canonicalize()?;
+        let canon_file = target.canonicalize()?;
+        if !canon_file.starts_with(&canon_dir) {
+            return Err(BloxdError::InvalidAssetPath(asset_path.to_string()));
+        }
+    }
+    Ok(target)
+}
+
+/// Saves moodboard image bytes under `.bloxd/assets/` and returns the relative `assets/<filename>` path.
+pub fn save_moodboard_asset(
+    project_dir: &Path,
+    bytes: &[u8],
+    ext: &str,
+) -> Result<String, BloxdError> {
+    let safe_ext = sanitize_image_ext(ext)?;
+    let dir = assets_dir(project_dir);
+    fs::create_dir_all(&dir)?;
+
+    let millis = chrono::Utc::now().timestamp_millis();
+    let mut name = format!("img-{millis}.{safe_ext}");
+    let mut idx = 2u32;
+    while dir.join(&name).exists() {
+        name = format!("img-{millis}-{idx}.{safe_ext}");
+        idx += 1;
+    }
+
+    let target = dir.join(&name);
+    atomic_write(&target, bytes)?;
+    Ok(format!("assets/{name}"))
+}
+
+/// Reads an asset under `.bloxd/assets/` and returns a base64 `data:` URI safe for WebView2 rendering.
+pub fn read_moodboard_asset_data_url(
+    project_dir: &Path,
+    asset_path: &str,
+) -> Result<String, BloxdError> {
+    let target = resolve_asset_file(project_dir, asset_path)?;
+    if !target.exists() {
+        return Err(BloxdError::NotFound(format!(
+            "moodboard asset not found: {asset_path}"
+        )));
+    }
+    let bytes = fs::read(&target)?;
+    let file_name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image.png");
+    let mime = mime_for_asset_name(file_name);
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
 }
 
 /// Parses Markdown task list items (`- [ ] `, `- [x] `, `- [X] `) from `markdown`.

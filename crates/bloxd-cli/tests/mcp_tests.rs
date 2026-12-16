@@ -67,7 +67,7 @@ fn mcp_stdio_end_to_end() {
         }),
     );
     let tools = tools_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 15);
 
     // 4. upsert_node (x2)
     let up1 = send_and_read(
@@ -265,6 +265,117 @@ fn mcp_stdio_end_to_end() {
         .find(|e| e["id"] == "e-api-cache")
         .unwrap();
     assert_eq!(cache_edge["proposed"], true);
+
+    // 10. set_active_focus & log_activity (Phase 2 presence)
+    let focus_resp = send_and_read(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "set_active_focus",
+                "arguments": {
+                    "agent_name": "test-agent",
+                    "node_id": "api",
+                    "message": "Refactoring handlers"
+                }
+            }
+        }),
+    );
+    assert!(focus_resp["result"]["isError"].is_null());
+
+    let log_resp = send_and_read(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "log_activity",
+                "arguments": {
+                    "agent_name": "test-agent",
+                    "node_id": "api",
+                    "summary": "Added request validation"
+                }
+            }
+        }),
+    );
+    assert!(log_resp["result"]["isError"].is_null());
+    let agent_state = bloxd_core::load_agent_state(dir.path()).unwrap();
+    assert_eq!(agent_state.active_node_id.as_deref(), Some("api"));
+    assert_eq!(agent_state.recent_activity[0].summary, "Added request validation");
+
+    // 11. Task Queue lifecycle via MCP (Phase 3)
+    let queued = bloxd_core::enqueue_task(dir.path(), vec!["api".into()], "Add logging").unwrap();
+    let next_task_resp = send_and_read(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "get_next_task",
+                "arguments": { "agent_name": "test-agent" }
+            }
+        }),
+    );
+    let next_parsed: Value = serde_json::from_str(
+        next_task_resp["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(next_parsed["has_task"], true);
+    assert_eq!(next_parsed["task"]["id"], queued.id);
+    assert!(next_parsed["compiled_context"].as_str().unwrap().contains("Add logging"));
+
+    let claim_resp = send_and_read(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "claim_task",
+                "arguments": { "task_id": queued.id, "agent_name": "test-agent" }
+            }
+        }),
+    );
+    assert!(claim_resp["result"]["isError"].is_null());
+
+    let complete_resp = send_and_read(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "complete_task",
+                "arguments": { "task_id": queued.id, "summary": "Structured logs enabled" }
+            }
+        }),
+    );
+    assert!(complete_resp["result"]["isError"].is_null());
+
+    // 12. prompts/get crystallize_moodboard (Phase 4)
+    let crys_resp = send_and_read(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "prompts/get",
+            "params": { "name": "crystallize_moodboard" }
+        }),
+    );
+    let crys_text = crys_resp["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(crys_text.contains("propose_node"));
 
     drop(stdin);
     let status = child.wait().unwrap();

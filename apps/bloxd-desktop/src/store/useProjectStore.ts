@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  AgentState,
   BloxdEdge,
   BloxdNode,
   ChecklistProgress,
@@ -12,6 +13,7 @@ import {
   NodeKind,
   NodeLayout,
   ProjectSnapshot,
+  TaskQueue,
   Viewport,
 } from "../bindings";
 import {
@@ -26,6 +28,9 @@ export type ViewMode = "nested" | "unified" | "graph";
 export type WireStyle = "ortho" | "circuit" | "bezier";
 
 const WIRE_STYLE_KEY = "bloxd.wireStyle";
+const CLI_TEMPLATE_KEY = "bloxd.cliCommandTemplate";
+const DEFAULT_CLI_TEMPLATE =
+  'wt.exe -d "{{project_dir}}" cmd /k claude "Read {{prompt_file}} and implement it"';
 
 function loadInitialWireStyle(): WireStyle {
   try {
@@ -37,6 +42,16 @@ function loadInitialWireStyle(): WireStyle {
     // ignore storage errors
   }
   return "ortho";
+}
+
+function loadInitialCliTemplate(): string {
+  try {
+    const saved = localStorage.getItem(CLI_TEMPLATE_KEY);
+    if (saved && saved.trim()) return saved;
+  } catch {
+    // ignore
+  }
+  return DEFAULT_CLI_TEMPLATE;
 }
 
 export interface ToastState {
@@ -84,6 +99,9 @@ interface ProjectState {
   inspectedNodeId: string | null;
   checklists: Record<string, ChecklistProgress>;
   drift: DriftReport | null;
+  agentState: AgentState | null;
+  taskQueue: TaskQueue | null;
+  cliCommandTemplate: string;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -91,6 +109,22 @@ interface ProjectState {
 
   openProject: (path: string) => Promise<void>;
   applyExternalSnapshot: (snapshot: ProjectSnapshot) => void;
+  applyExternalAgentState: (state: AgentState) => void;
+  applyExternalQueue: (queue: TaskQueue) => void;
+  clearActivity: () => Promise<void>;
+  setCliCommandTemplate: (tpl: string) => void;
+  enqueueNodesTask: (nodeIds: string[], prompt: string) => Promise<void>;
+  cancelQueuedTask: (taskId: string) => Promise<void>;
+  clearDoneTasks: () => Promise<void>;
+  runNodesInCli: (nodeIds: string[], extraPrompt?: string) => Promise<void>;
+  addStickyNode: (pos?: { x: number; y: number }) => BloxdNode | null;
+  addImageNode: (
+    bytes: number[],
+    ext: string,
+    title?: string,
+    pos?: { x: number; y: number }
+  ) => Promise<BloxdNode | null>;
+  crystallizeMoodboard: (mode: "copy" | "queue") => Promise<void>;
   setCurrentParentId: (parentId: string | null) => void;
   goBackLayer: () => void;
   goForwardLayer: () => void;
@@ -327,6 +361,9 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     inspectedNodeId: null,
     checklists: {},
     drift: null,
+    agentState: null,
+    taskQueue: null,
+    cliCommandTemplate: loadInitialCliTemplate(),
     loading: false,
     saving: false,
     error: null,
@@ -339,11 +376,17 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       set({ loading: true, error: null });
       try {
         const snapshot: ProjectSnapshot = await commands.openProject(path);
+        const [agentState, taskQueue] = await Promise.all([
+          commands.getAgentState().catch(() => null),
+          commands.getTaskQueue().catch(() => null),
+        ]);
         set({
           projectPath: snapshot.project_path,
           graph: snapshot.graph,
           layout: snapshot.layout,
           checklists: snapshot.checklists ?? {},
+          agentState,
+          taskQueue,
           currentParentId: null,
           layerHistory: [null],
           historyIndex: 0,
@@ -381,6 +424,226 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       });
       get().checkDrift();
       triggerToast("Synced .bloxd/ changes from disk", "info");
+    },
+
+    applyExternalAgentState: (agentState) => set({ agentState }),
+    applyExternalQueue: (taskQueue) => set({ taskQueue }),
+
+    clearActivity: async () => {
+      try {
+        const next = await commands.clearAgentActivity();
+        set({ agentState: next });
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to clear activity",
+          "error"
+        );
+      }
+    },
+
+    setCliCommandTemplate: (tpl) => {
+      try {
+        localStorage.setItem(CLI_TEMPLATE_KEY, tpl);
+      } catch {
+        // ignore
+      }
+      set({ cliCommandTemplate: tpl });
+    },
+
+    enqueueNodesTask: async (nodeIds, prompt) => {
+      try {
+        await commands.enqueueTask(nodeIds, prompt);
+        const queue = await commands.getTaskQueue();
+        set({ taskQueue: queue });
+        triggerToast("Queued task in .bloxd/queue.yaml", "success");
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to queue task",
+          "error"
+        );
+      }
+    },
+
+    cancelQueuedTask: async (taskId) => {
+      try {
+        const queue = await commands.cancelTask(taskId);
+        set({ taskQueue: queue });
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to cancel task",
+          "error"
+        );
+      }
+    },
+
+    clearDoneTasks: async () => {
+      try {
+        const queue = await commands.clearCompletedTasks();
+        set({ taskQueue: queue });
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to clear completed tasks",
+          "error"
+        );
+      }
+    },
+
+    runNodesInCli: async (nodeIds, extraPrompt = "") => {
+      try {
+        const tpl = get().cliCommandTemplate;
+        await commands.dispatchCliTask(tpl, nodeIds, extraPrompt);
+        triggerToast("Launched local CLI task in terminal", "success");
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to launch CLI task",
+          "error"
+        );
+      }
+    },
+
+    addStickyNode: (pos) => {
+      const { graph, layout, currentParentId, viewMode, undoStack } = get();
+      if (!graph || !layout) return null;
+      const nextUndo = [
+        ...undoStack,
+        { graph: structuredClone(graph), layout: structuredClone(layout) },
+      ].slice(-MAX_UNDO_HISTORY);
+
+      const resolvedParent = viewMode === "nested" ? currentParentId : null;
+      const existingIds = new Set(graph.nodes.map((n) => n.id));
+      const id = slugifyId("sticky-note", existingIds);
+      const newNode: BloxdNode = {
+        id,
+        title: "Note",
+        kind: "sticky",
+        parent_id: resolvedParent,
+        status: "planned",
+        summary: "",
+        linked_files: [],
+        spec_file: null,
+        sticky_color: "amber",
+      };
+
+      const siblings = graph.nodes.filter(
+        (n) => (n.parent_id ?? null) === resolvedParent
+      );
+      const slot = pos ?? findFreeSlot(siblings, layout);
+      const rect = { x: Math.round(slot.x), y: Math.round(slot.y), width: 240, height: 168 };
+
+      set({
+        graph: {
+          ...graph,
+          updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+          nodes: [...graph.nodes, newNode],
+        },
+        layout: {
+          ...layout,
+          nodes: { ...layout.nodes, [id]: rect },
+          ...(layout.unified_nodes && Object.keys(layout.unified_nodes).length > 0
+            ? { unified_nodes: { ...layout.unified_nodes, [id]: rect } }
+            : {}),
+        },
+        undoStack: nextUndo,
+        redoStack: [],
+        selectedNodeId: id,
+      });
+      scheduleSaveGraph();
+      scheduleSaveLayout();
+      return newNode;
+    },
+
+    addImageNode: async (bytes, ext, title = "Reference Image", pos) => {
+      const { graph, layout, currentParentId, viewMode, undoStack } = get();
+      if (!graph || !layout) return null;
+      try {
+        const assetPath = await commands.saveMoodboardAsset(bytes, ext);
+        const cur = get();
+        if (!cur.graph || !cur.layout) return null;
+        const nextUndo = [
+          ...undoStack,
+          { graph: structuredClone(cur.graph), layout: structuredClone(cur.layout) },
+        ].slice(-MAX_UNDO_HISTORY);
+
+        const resolvedParent = viewMode === "nested" ? currentParentId : null;
+        const existingIds = new Set(cur.graph.nodes.map((n) => n.id));
+        const id = slugifyId(title, existingIds);
+        const newNode: BloxdNode = {
+          id,
+          title,
+          kind: "image",
+          parent_id: resolvedParent,
+          status: "planned",
+          summary: "",
+          linked_files: [],
+          spec_file: null,
+          asset_path: assetPath,
+        };
+
+        const siblings = cur.graph.nodes.filter(
+          (n) => (n.parent_id ?? null) === resolvedParent
+        );
+        const slot = pos ?? findFreeSlot(siblings, cur.layout);
+        const rect = { x: Math.round(slot.x), y: Math.round(slot.y), width: 280, height: 210 };
+
+        set({
+          graph: {
+            ...cur.graph,
+            updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            nodes: [...cur.graph.nodes, newNode],
+          },
+          layout: {
+            ...cur.layout,
+            nodes: { ...cur.layout.nodes, [id]: rect },
+            ...(cur.layout.unified_nodes &&
+            Object.keys(cur.layout.unified_nodes).length > 0
+              ? { unified_nodes: { ...cur.layout.unified_nodes, [id]: rect } }
+              : {}),
+          },
+          undoStack: nextUndo,
+          redoStack: [],
+          selectedNodeId: id,
+        });
+        scheduleSaveGraph();
+        scheduleSaveLayout();
+        triggerToast(`Saved moodboard image (${assetPath})`, "success");
+        return newNode;
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to save moodboard image",
+          "error"
+        );
+        return null;
+      }
+    },
+
+    crystallizeMoodboard: async (mode) => {
+      const { graph, currentParentId, viewMode } = get();
+      if (!graph) return;
+      const scopeParent = viewMode === "nested" ? currentParentId : null;
+      try {
+        const prompt = await commands.exportCrystallizePrompt(scopeParent);
+        if (mode === "copy") {
+          await navigator.clipboard.writeText(prompt);
+          triggerToast("Copied Crystallize Moodboard prompt", "success");
+        } else {
+          const moodIds = graph.nodes
+            .filter(
+              (n) =>
+                (n.kind === "sticky" || n.kind === "image") &&
+                (scopeParent === null || n.parent_id === scopeParent)
+            )
+            .map((n) => n.id);
+          await commands.enqueueTask(moodIds, prompt);
+          const queue = await commands.getTaskQueue();
+          set({ taskQueue: queue });
+          triggerToast("Queued Crystallize Moodboard task", "success");
+        }
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to crystallize moodboard",
+          "error"
+        );
+      }
     },
 
     setCurrentParentId: (parentId) => {
@@ -734,26 +997,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       const nextNodes = graph.nodes.filter((n) => !toDelete.has(n.id));
       const nextEdges = graph.edges.filter((e) => !removedEdgeIds.has(e.id));
 
-      const nextLayoutNodes = { ...layout.nodes };
-      const nextUnifiedNodes = layout.unified_nodes ? { ...layout.unified_nodes } : undefined;
-      for (const delId of toDelete) {
-        delete nextLayoutNodes[delId];
-        if (nextUnifiedNodes) delete nextUnifiedNodes[delId];
-      }
-
-      const pruneEdgeMap = <T,>(map: Record<string, T> | undefined): Record<string, T> | undefined => {
-        if (!map) return undefined;
-        const next = { ...map };
-        for (const eid of removedEdgeIds) delete next[eid];
-        for (const k of Object.keys(next)) {
-          if (k.startsWith("rollup-")) {
-            const [s, t] = k.slice("rollup-".length).split("->");
-            if (toDelete.has(s) || toDelete.has(t)) delete next[k];
-          }
-        }
-        return next;
-      };
-
+      const nextLayout = pruneLayoutForRemoved(layout, toDelete, removedEdgeIds);
       const nextParent =
         currentParentId && toDelete.has(currentParentId)
           ? null
@@ -766,15 +1010,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           nodes: nextNodes,
           edges: nextEdges,
         },
-        layout: {
-          ...layout,
-          nodes: nextLayoutNodes,
-          unified_nodes: nextUnifiedNodes,
-          edge_labels: pruneEdgeMap(layout.edge_labels),
-          unified_edge_labels: pruneEdgeMap(layout.unified_edge_labels),
-          edge_routes: pruneEdgeMap(layout.edge_routes),
-          unified_edge_routes: pruneEdgeMap(layout.unified_edge_routes),
-        },
+        layout: nextLayout,
         undoStack: nextUndo,
         redoStack: [],
         currentParentId: nextParent,

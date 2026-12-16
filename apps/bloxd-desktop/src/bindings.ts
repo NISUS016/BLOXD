@@ -1,8 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type NodeKind = "system" | "service" | "module" | "flow_step" | "task" | "note";
+export type NodeKind =
+  | "system"
+  | "service"
+  | "module"
+  | "flow_step"
+  | "task"
+  | "note"
+  | "sticky"
+  | "image";
 export type Status = "planned" | "in_progress" | "blocked" | "done";
 export type EdgeKind = "data_flow" | "dependency" | "sequence" | "triggers";
+export type TaskStatus = "pending" | "claimed" | "done";
 
 export interface BloxdNode {
   id: string;
@@ -17,6 +26,8 @@ export interface BloxdNode {
   synced_commit?: string | null;
   proposed?: boolean;
   proposal_note?: string | null;
+  asset_path?: string | null;
+  sticky_color?: string | null;
 }
 
 export interface BloxdEdge {
@@ -93,6 +104,38 @@ export interface DriftReport {
   drifted: Record<string, string[]>;
 }
 
+export interface ActivityEntry {
+  timestamp: string;
+  agent: string;
+  node_id?: string | null;
+  summary: string;
+}
+
+export interface AgentState {
+  active_agent?: string | null;
+  active_node_id?: string | null;
+  active_message?: string | null;
+  updated_at?: string | null;
+  recent_activity: ActivityEntry[];
+}
+
+export interface QueuedTask {
+  id: string;
+  node_ids: string[];
+  prompt: string;
+  status: TaskStatus;
+  claimed_by?: string | null;
+  created_at: string;
+  claimed_at?: string | null;
+  completed_at?: string | null;
+  result_summary?: string | null;
+}
+
+export interface TaskQueue {
+  version: number;
+  tasks: QueuedTask[];
+}
+
 export interface ProjectSnapshot {
   project_path: string;
   graph: Graph;
@@ -113,7 +156,7 @@ export const commands = {
   async saveLayout(layout: Layout): Promise<void> {
     return invoke<void>("save_layout", { layout });
   },
-  async readNodeSpec(nodeId: string): Promise<StringOrEmpty> {
+  async readNodeSpec(nodeId: string): Promise<string> {
     return invoke<string>("read_node_spec", { nodeId });
   },
   async writeNodeSpec(nodeId: string, content: string): Promise<void> {
@@ -134,6 +177,42 @@ export const commands = {
   async exportDriftSyncPrompt(nodeIds: string[]): Promise<string> {
     return invoke<string>("export_drift_sync_prompt", { nodeIds });
   },
+  async getAgentState(): Promise<AgentState> {
+    return invoke<AgentState>("get_agent_state");
+  },
+  async clearAgentActivity(): Promise<AgentState> {
+    return invoke<AgentState>("clear_agent_activity");
+  },
+  async getTaskQueue(): Promise<TaskQueue> {
+    return invoke<TaskQueue>("get_task_queue");
+  },
+  async enqueueTask(nodeIds: string[], prompt: string): Promise<QueuedTask> {
+    return invoke<QueuedTask>("enqueue_task", { nodeIds, prompt });
+  },
+  async cancelTask(taskId: string): Promise<TaskQueue> {
+    return invoke<TaskQueue>("cancel_task", { taskId });
+  },
+  async clearCompletedTasks(): Promise<TaskQueue> {
+    return invoke<TaskQueue>("clear_completed_tasks");
+  },
+  async dispatchCliTask(
+    commandTemplate: string,
+    nodeIds: string[],
+    extraPrompt: string
+  ): Promise<string> {
+    return invoke<string>("dispatch_cli_task", {
+      commandTemplate,
+      nodeIds,
+      extraPrompt,
+    });
+  },
+  async saveMoodboardAsset(bytes: number[], ext: string): Promise<string> {
+    return invoke<string>("save_moodboard_asset_cmd", { bytes, ext });
+  },
+  async readMoodboardAsset(assetPath: string): Promise<string> {
+    return invoke<string>("read_moodboard_asset_cmd", { assetPath });
+  },
+  async exportCrystallizePrompt(parentId?: string | null): Promise<string> {
+    return invoke<string>("export_crystallize_prompt", { parentId: parentId ?? null });
+  },
 };
-
-type StringOrEmpty = string;

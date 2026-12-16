@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useProjectStore } from "../store/useProjectStore";
+import { QueueDrawer } from "./QueueDrawer";
 
 interface ToolbarProps {
   onOpenAddNode: () => void;
@@ -12,6 +13,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
     projectPath,
     graph,
     drift,
+    taskQueue,
     viewMode,
     layoutDirection,
     snapToGrid,
@@ -25,6 +27,8 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
     setLayoutDirection,
     toggleSnapToGrid,
     autoLayoutCurrentLayer,
+    addStickyNode,
+    crystallizeMoodboard,
     deleteNode,
     deleteEdge,
     copySelectedContext,
@@ -35,9 +39,17 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
   } = useProjectStore();
 
   const [driftOpen, setDriftOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [crystallizeOpen, setCrystallizeOpen] = useState(false);
 
   const driftedEntries = Object.entries(drift?.drifted ?? {});
   const driftedCount = driftedEntries.length;
+  const activeQueueCount = (taskQueue?.tasks ?? []).filter(
+    (t) => t.status !== "done"
+  ).length;
+  const hasMoodboardItems = (graph?.nodes ?? []).some(
+    (n) => n.kind === "sticky" || n.kind === "image"
+  );
 
   const handleOpenFolder = async () => {
     const selected = await open({
@@ -108,6 +120,61 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
 
             {viewMode !== "graph" && (
               <>
+                <button
+                  type="button"
+                  onClick={() => addStickyNode()}
+                  title="Add moodboard sticky note (or Ctrl+V to paste an image)"
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25"
+                >
+                  + Sticky
+                </button>
+
+                {hasMoodboardItems && (
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCrystallizeOpen((v) => !v);
+                        setDriftOpen(false);
+                        setQueueOpen(false);
+                      }}
+                      title="Synthesize sticky & image moodboard nodes into Ghost-Node proposals"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 text-xs font-medium text-violet-200 transition hover:bg-violet-500/25"
+                    >
+                      Crystallize
+                    </button>
+                    {crystallizeOpen && (
+                      <div className="absolute right-0 top-full z-50 mt-2 w-60 rounded-xl border border-slate-700 bg-slate-900/95 p-2.5 text-xs shadow-2xl backdrop-blur-md">
+                        <div className="mb-2 font-semibold text-slate-100">
+                          Crystallize Moodboard
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              crystallizeMoodboard("queue");
+                              setCrystallizeOpen(false);
+                            }}
+                            className="cursor-pointer rounded-md bg-violet-600 px-2.5 py-1.5 text-left font-medium text-white hover:bg-violet-500"
+                          >
+                            Queue for MCP Agent
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              crystallizeMoodboard("copy");
+                              setCrystallizeOpen(false);
+                            }}
+                            className="cursor-pointer rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-700"
+                          >
+                            Copy Crystallize Prompt
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="inline-flex h-7 shrink-0 items-center overflow-hidden rounded-md border border-slate-800 bg-slate-900 text-xs">
                     <button
                     type="button"
@@ -144,6 +211,23 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                 </button>
               </>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setQueueOpen((v) => !v);
+                setDriftOpen(false);
+                setCrystallizeOpen(false);
+              }}
+              title="Open Agent Task Queue & CLI Runner Settings"
+              className={`inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition ${
+                activeQueueCount > 0
+                  ? "border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
+                  : "border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700"
+              }`}
+            >
+              Queue ({activeQueueCount})
+            </button>
 
             <div className="relative shrink-0">
               <button
@@ -324,6 +408,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
           {loading ? "Opening…" : "Open Project"}
         </button>
       </div>
+      <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} />
     </header>
   );
 }

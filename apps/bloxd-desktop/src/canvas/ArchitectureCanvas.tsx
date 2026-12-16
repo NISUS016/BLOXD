@@ -22,6 +22,7 @@ import {
 import "@xyflow/react/dist/style.css";
 
 import { BloxdNode as BloxdNodeModel } from "../bindings";
+import { ActivityFeed, isFocusRecent } from "../components/ActivityFeed";
 import { useProjectStore, WireStyle } from "../store/useProjectStore";
 import { BloxdEdge } from "./BloxdEdge";
 import {
@@ -29,9 +30,10 @@ import {
   BloxdNode,
   ExternalEdgeRef,
 } from "./BloxdNode";
+import { MoodboardFlowNodeData, MoodboardNode } from "./MoodboardNode";
 import { computeUnifiedContainerSizes } from "./layout";
 
-const nodeTypes = { bloxd: BloxdNode };
+const nodeTypes = { bloxd: BloxdNode, moodboard: MoodboardNode };
 const edgeTypes = { bloxd: BloxdEdge };
 
 function topologicalSortNodes(nodes: BloxdNodeModel[]): BloxdNodeModel[] {
@@ -60,6 +62,7 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
     layout,
     checklists,
     drift,
+    agentState,
     selectedNodeIds,
     currentParentId,
     viewMode,
@@ -72,6 +75,9 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
     setSelection,
     openInspector,
     copySelectedContext,
+    enqueueNodesTask,
+    runNodesInCli,
+    addImageNode,
     addEdge,
     acceptNodeProposal,
     rejectNodeProposal,
@@ -83,10 +89,93 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
     ensureUnifiedMissingNodes,
   } = useProjectStore();
 
-  const { setViewport, fitView, setCenter } = useReactFlow();
+  const { setViewport, fitView, setCenter, screenToFlowPosition } = useReactFlow();
   const [rfNodes, setRfNodes] = useState<Node[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [presenceTick, setPresenceTick] = useState(0);
   const lastRestoredLayerRef = useRef<string | null>(null);
+  const canvasContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const timer = setInterval(() => setPresenceTick((t) => t + 1), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const activeAgentFocus = useMemo(() => {
+    void presenceTick;
+    if (
+      agentState?.active_agent &&
+      agentState?.active_node_id &&
+      isFocusRecent(agentState.updated_at)
+    ) {
+      return {
+        nodeId: agentState.active_node_id,
+        agent: agentState.active_agent,
+        message: agentState.active_message,
+      };
+    }
+    return null;
+  }, [agentState, presenceTick]);
+
+  const handleImageFile = useCallback(
+    async (file: File, dropClientPos?: { x: number; y: number }) => {
+      const mime = file.type.toLowerCase();
+      const nameExt = file.name.split(".").pop()?.toLowerCase() ?? "";
+      const ext =
+        mime.includes("jpeg") || mime.includes("jpg") || nameExt === "jpg" || nameExt === "jpeg"
+          ? "jpg"
+          : mime.includes("webp") || nameExt === "webp"
+          ? "webp"
+          : mime.includes("gif") || nameExt === "gif"
+          ? "gif"
+          : "png";
+
+      let flowPos: { x: number; y: number } | undefined;
+      if (dropClientPos) {
+        flowPos = screenToFlowPosition(dropClientPos);
+      } else if (canvasContainerRef.current) {
+        const rect = canvasContainerRef.current.getBoundingClientRect();
+        flowPos = screenToFlowPosition({
+          x: rect.left + rect.width / 2 - 140,
+          y: rect.top + rect.height / 2 - 105,
+        });
+      }
+
+      const buf = await file.arrayBuffer();
+      const baseTitle = file.name ? file.name.replace(/\.[^.]+$/, "") : "Clipboard Image";
+      await addImageNode(Array.from(new Uint8Array(buf)), ext, baseTitle || "Image", flowPos);
+    },
+    [addImageNode, screenToFlowPosition]
+  );
+
+  // Ctrl+V clipboard image paste (guarded by !isTyping so inputs & sticky editors paste text normally)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (!graph) return;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable;
+      if (isTyping) return;
+
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void handleImageFile(file);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [graph, handleImageFile]);
 
   const layerKey =
     viewMode === "unified" ? "unified" : currentParentId ?? "root";
@@ -185,6 +274,31 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
           }
         }
 
+        const isMoodboard = n.kind === "sticky" || n.kind === "image";
+        const agentBadge =
+          activeAgentFocus?.nodeId === n.id
+            ? { agent: activeAgentFocus.agent, message: activeAgentFocus.message }
+            : null;
+
+        if (isMoodboard) {
+          return {
+            id: n.id,
+            type: "moodboard",
+            position: saved
+              ? { x: saved.x, y: saved.y }
+              : { x: 80 + (index % 3) * 280, y: 80 + Math.floor(index / 3) * 180 },
+            style: {
+              width: saved?.width ?? 240,
+              height: saved?.height ?? 170,
+            },
+            data: {
+              model: n,
+              activeAgent: agentBadge,
+              onResizeNode: (id, rect) => updateNodeLayout(id, rect),
+            } satisfies MoodboardFlowNodeData,
+          };
+        }
+
         return {
           id: n.id,
           type: "bloxd",
@@ -201,6 +315,7 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
             doneCount: stats.done,
             checklist: checklists[n.id],
             driftCount: drift?.drifted?.[n.id]?.length ?? 0,
+            activeAgent: agentBadge,
             externalIn,
             externalOut,
             onOpenLayer: handleOpenLayer,
@@ -234,6 +349,32 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
           width: saved?.width ?? 240,
           height: saved?.height ?? 110,
         };
+        const isMoodboard = n.kind === "sticky" || n.kind === "image";
+        const agentBadge =
+          activeAgentFocus?.nodeId === n.id
+            ? { agent: activeAgentFocus.agent, message: activeAgentFocus.message }
+            : null;
+
+        if (isMoodboard) {
+          return {
+            id: n.id,
+            type: "moodboard",
+            parentId: n.parent_id ?? undefined,
+            extent: n.parent_id ? "parent" : undefined,
+            position: saved
+              ? { x: saved.x, y: saved.y }
+              : { x: 60 + (index % 3) * 280, y: 70 + Math.floor(index / 3) * 180 },
+            style: {
+              width: saved?.width ?? 240,
+              height: saved?.height ?? 170,
+            },
+            data: {
+              model: n,
+              activeAgent: agentBadge,
+              onResizeNode: (id, rect) => updateNodeLayout(id, rect),
+            } satisfies MoodboardFlowNodeData,
+          };
+        }
 
         return {
           id: n.id,
@@ -254,6 +395,7 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
             checklist: checklists[n.id],
             driftCount: drift?.drifted?.[n.id]?.length ?? 0,
             isGroupContainer: isContainer,
+            activeAgent: agentBadge,
             onResizeNode: (id, rect) => updateNodeLayout(id, rect),
             onAcceptProposal: acceptNodeProposal,
             onRejectProposal: rejectNodeProposal,
@@ -262,7 +404,7 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
       });
       setRfNodes(nextNodes);
     }
-  }, [graph, layout, checklists, drift, currentParentId, viewMode, childStats, handleOpenLayer, jumpToNode, updateNodeLayout, acceptNodeProposal, rejectNodeProposal]);
+  }, [graph, layout, checklists, drift, activeAgentFocus, currentParentId, viewMode, childStats, handleOpenLayer, jumpToNode, updateNodeLayout, acceptNodeProposal, rejectNodeProposal]);
 
   // Restore saved viewport when switching layers or projects
   useEffect(() => {
@@ -955,7 +1097,25 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
     graph.edges.filter((e) => e.proposed).length;
 
   return (
-    <div className="relative h-full w-full flex-1 bg-slate-950">
+    <div
+      ref={canvasContainerRef}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) {
+          e.preventDefault();
+        }
+      }}
+      onDrop={(e) => {
+        const files = e.dataTransfer?.files;
+        if (!files || files.length === 0) return;
+        for (const file of Array.from(files)) {
+          if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name)) {
+            e.preventDefault();
+            void handleImageFile(file, { x: e.clientX, y: e.clientY });
+          }
+        }
+      }}
+      className="relative h-full w-full flex-1 bg-slate-950"
+    >
       {proposalCount > 0 && (
         <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-sky-400/50 bg-slate-900/95 px-3.5 py-1.5 text-xs shadow-2xl backdrop-blur-md">
           <span className="font-medium text-sky-200">
@@ -1082,19 +1242,40 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
       </ReactFlow>
 
       {selectedNodeIds.length >= 2 && (
-        <div className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full border border-blue-500/40 bg-slate-900/95 px-4 py-1.5 text-xs shadow-2xl backdrop-blur-md">
+        <div className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-blue-500/40 bg-slate-900/95 px-4 py-1.5 text-xs shadow-2xl backdrop-blur-md">
           <span className="font-medium text-slate-200">
-            {selectedNodeIds.length} nodes selected
+            {selectedNodeIds.length} selected
           </span>
           <button
             type="button"
             onClick={() => copySelectedContext()}
             className="cursor-pointer rounded-full bg-blue-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-blue-500"
           >
-            Copy Slice Context (Ctrl+Shift+C)
+            Copy Slice (Ctrl+Shift+C)
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              enqueueNodesTask(
+                selectedNodeIds,
+                `Implement feature slice (${selectedNodeIds.join(", ")})`
+              )
+            }
+            className="cursor-pointer rounded-full border border-sky-500/40 bg-sky-500/15 px-3 py-1 text-xs font-medium text-sky-200 transition hover:bg-sky-500/30"
+          >
+            Queue Slice
+          </button>
+          <button
+            type="button"
+            onClick={() => runNodesInCli(selectedNodeIds)}
+            className="cursor-pointer rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/30"
+          >
+            Run in CLI
           </button>
         </div>
       )}
+
+      <ActivityFeed />
 
       {rfNodes.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">

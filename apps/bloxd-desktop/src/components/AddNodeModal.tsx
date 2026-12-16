@@ -14,6 +14,8 @@ const NODE_KINDS: NodeKind[] = [
   "flow_step",
   "task",
   "note",
+  "sticky",
+  "image",
 ];
 
 export function AddNodeModal({ open, onClose }: AddNodeModalProps) {

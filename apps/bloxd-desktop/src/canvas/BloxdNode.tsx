@@ -22,6 +22,7 @@ export interface BloxdFlowNodeData extends Record<string, unknown> {
   checklist?: ChecklistProgress;
   driftCount?: number;
   isGroupContainer?: boolean;
+  activeAgent?: { agent: string; message?: string | null } | null;
   externalIn?: ExternalEdgeRef[];
   externalOut?: ExternalEdgeRef[];
   onOpenLayer?: (nodeId: string) => void;
@@ -90,6 +91,14 @@ const KIND_STYLES: Record<
     badge: "bg-slate-700/60 text-slate-300 ring-1 ring-slate-600/40",
     accentBar: "bg-slate-500",
   },
+  sticky: {
+    badge: "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40",
+    accentBar: "bg-amber-400",
+  },
+  image: {
+    badge: "bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40",
+    accentBar: "bg-sky-400",
+  },
 };
 
 const HANDLE_CLASS =
@@ -106,6 +115,7 @@ export const BloxdNode = memo(function BloxdNode({
     checklist,
     driftCount = 0,
     isGroupContainer,
+    activeAgent,
     externalIn = [],
     externalOut = [],
     onOpenLayer,
@@ -150,6 +160,8 @@ export const BloxdNode = memo(function BloxdNode({
         className={`relative flex h-full w-full min-w-0 flex-col overflow-hidden rounded-xl border p-3 shadow-lg transition ${
           isProposed
             ? "border-dashed border-sky-400/75 bg-slate-900/60 opacity-85 backdrop-blur-sm"
+            : activeAgent
+            ? "border-emerald-400/90 bg-slate-900/95 ring-2 ring-emerald-400/35"
             : `bg-slate-900/95 ${statusStyle.border}`
         } ${selected ? "ring-2 ring-blue-500" : ""} ${
           isGroupContainer && !isProposed ? "bg-slate-900/50 backdrop-blur-sm" : ""
@@ -158,9 +170,26 @@ export const BloxdNode = memo(function BloxdNode({
         {/* Kind color accent strip */}
         <div
           className={`absolute inset-x-0 top-0 h-0.5 ${
-            isProposed ? "bg-sky-400/70" : kindStyle.accentBar
+            isProposed
+              ? "bg-sky-400/70"
+              : activeAgent
+              ? "bg-emerald-400"
+              : kindStyle.accentBar
           }`}
         />
+
+        {activeAgent && (
+          <div
+            title={`${activeAgent.agent}: ${activeAgent.message ?? "Working here"}`}
+            className="mb-1 flex min-w-0 shrink-0 items-center gap-1.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-200 ring-1 ring-emerald-500/30"
+          >
+            <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" />
+            <span className="truncate font-medium">
+              {activeAgent.agent}
+              {activeAgent.message ? `: ${activeAgent.message}` : ""}
+            </span>
+          </div>
+        )}
 
         {/* Header row */}
         <div className="flex min-w-0 shrink-0 items-center justify-between gap-1.5 pt-0.5">

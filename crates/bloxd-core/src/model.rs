@@ -12,6 +12,8 @@ pub enum NodeKind {
     FlowStep,
     Task,
     Note,
+    Sticky,
+    Image,
 }
 
 impl Default for NodeKind {
@@ -81,6 +83,10 @@ pub struct Node {
     pub proposed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_color: Option<String>,
 }
 
 /// A directed edge connecting two nodes.

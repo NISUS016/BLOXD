@@ -29,6 +29,9 @@ pub fn compile_node_context(
     if !node.summary.trim().is_empty() {
         out.push_str(&format!("- **Summary:** {}\n", node.summary.trim()));
     }
+    if let Some(asset) = &node.asset_path {
+        out.push_str(&format!("- **Moodboard Asset:** `.bloxd/{asset}`\n"));
+    }
     if !node.linked_files.is_empty() {
         out.push_str("- **Linked Files:**\n");
         for f in &node.linked_files {

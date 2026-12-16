@@ -9,6 +9,8 @@ const KINDS: NodeKind[] = [
   "flow_step",
   "task",
   "note",
+  "sticky",
+  "image",
 ];
 
 const STATUSES: { value: Status; label: string; activeClass: string }[] = [
@@ -68,6 +70,8 @@ export function NodeInspector() {
     updateSpecChecklist,
     markSynced,
     copyNodeContext,
+    enqueueNodesTask,
+    runNodesInCli,
   } = useProjectStore();
 
   const node = graph?.nodes.find((n) => n.id === inspectedNodeId) ?? null;
@@ -76,6 +80,7 @@ export function NodeInspector() {
   const [specLoading, setSpecLoading] = useState(false);
   const [newFile, setNewFile] = useState("");
   const [newConstraint, setNewConstraint] = useState("");
+  const [taskPrompt, setTaskPrompt] = useState("");
   const specSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -199,6 +204,40 @@ export function NodeInspector() {
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
+        <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
+          <div className="mb-1.5 font-medium text-slate-300">
+            Agent Dispatch
+          </div>
+          <input
+            type="text"
+            value={taskPrompt}
+            onChange={(e) => setTaskPrompt(e.target.value)}
+            placeholder="Optional task instruction for agent…"
+            className="mb-2 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 outline-none focus:border-blue-500"
+          />
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                enqueueNodesTask(
+                  [node.id],
+                  taskPrompt.trim() || `Implement or update ${node.title}`
+                );
+                setTaskPrompt("");
+              }}
+              className="flex-1 cursor-pointer rounded border border-blue-500/40 bg-blue-500/15 px-2 py-1 text-[11px] font-medium text-blue-200 transition hover:bg-blue-500/25"
+            >
+              Queue Task
+            </button>
+            <button
+              type="button"
+              onClick={() => runNodesInCli([node.id], taskPrompt.trim())}
+              className="flex-1 cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+            >
+              Run in CLI
+            </button>
+          </div>
+        </div>
         {driftedFiles.length > 0 && (
           <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 p-2.5 text-amber-200">
             <div className="flex items-center justify-between font-semibold">

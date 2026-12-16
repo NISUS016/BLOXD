@@ -13,7 +13,7 @@
 - **Target OS:** Windows-first (macOS/Linux packaging deferred unless released publicly).
 - **Workspace:**
   - `crates/bloxd-core` — Pure Rust `.bloxd/` schema, atomic storage (`NamedTempFile::persist`), 250 ms debounced `notify` watcher (3×50 ms Windows lock retry), Git drift engine, and scoped context compiler.
-  - `crates/bloxd-cli` — Single Rust binary (`init`, `open`, `prompt map`, `mcp` JSON-RPC 2.0 stdio server). Installed globally to `C:\Users\NISHCHAL\.cargo\bin\bloxd.exe` and registered in Antigravity (`~/.gemini/config/mcp_config.json`).
+  - `crates/bloxd-cli` — Single Rust binary (`init`, `open`, `prompt map`, `prompt crystallize`, `mcp` JSON-RPC 2.0 stdio server). Installed globally to `C:\Users\NISHCHAL\.cargo\bin\bloxd.exe` and registered in Antigravity (`~/.gemini/config/mcp_config.json`).
   - `apps/bloxd-desktop` — Tauri v2 + `tauri-specta` typed IPC + React, TypeScript, `@xyflow/react`, `elkjs` (primary hierarchical & orthogonal layout engine), `d3-force`, Tailwind CSS, Zustand.
 - **Disk & build hygiene:** `[profile.dev.package."*"] debug = 0` in root `Cargo.toml`; `apps/bloxd-desktop/pnpm-workspace.yaml` sets `allowBuilds: { esbuild: true }` for pnpm v11.
 - **Intentionally deferred:** Visual/aesthetic theme overhaul ("AI vibecoded" look) is parked until core features are mature.
@@ -32,22 +32,21 @@
   - Zero-token Git Drift Detection (`Δ N` badges, `get_drifted_nodes` / `mark_synced` MCP tools, "Copy Sync Prompt").
   - Wire routing settings (`90° Rounded` default, `45° Circuit`, `Smooth Bézier`) in bottom-left React Flow Controls; uniform-height toolbar (`h-7`).
 
-- **v0.4 Phase 1 (Ghost-Node Proposals + Cleanup — shipped on `main`):**
-  - Removed unused `@dagrejs/dagre`; kept `elkjs` + `computeFallbackGridLayout`.
-  - Added `proposed` + `proposal_note` on `Node`/`Edge`, `bloxd-core` accept/reject helpers + incremental `unified_nodes` placement, `propose_node` & `propose_edge` MCP tools (`10` tools total), translucent dashed Ghost-Node/Edge UI with inline ✓/✕ actions, and floating `Accept All | Reject All` bar.
+- **v0.4 (AI ↔ App Interaction — Phases 1–4 implemented, `db9c93d` + working tree):**
+  - **Phase 1 — Ghost-Node Proposals & Cleanup (`db9c93d`):** Removed `@dagrejs/dagre`; `proposed` + `proposal_note` on `Node`/`Edge`, `propose_node` & `propose_edge` MCP tools, translucent dashed Ghost-Node/Edge UI with inline ✓/✕ actions and floating `Accept All | Reject All` bar.
+  - **Phase 2 — Live Agent Presence & Activity Feed:** Ephemeral `.bloxd/.agent-state.json` (gitignored via `.bloxd/.gitignore`), typed `WatchKind` watcher channels (`bloxd://agent-state-updated`), `set_active_focus` & `log_activity` MCP tools, 5-min auto-fading pulsing node badge, and collapsible `ActivityFeed`.
+  - **Phase 3 — Direct Task Dispatch & Agent Queue:** `.bloxd/queue.yaml`, `get_next_task`/`claim_task`/`complete_task` MCP tools (`15` tools total), `bloxd://queue-updated` watcher event, `QueueDrawer` + temp-file Windows CLI runner, and `Queue Task` / `Run in CLI` controls.
+  - **Phase 4 — Moodboard Nodes & Crystallize:** `sticky` / `image` nodes, path-safe `.bloxd/assets/` read/write (base64 `data:` URIs), `MoodboardNode` (`+ Sticky`, 5 swatches, `Ctrl+V`/drop images), and `crystallize_moodboard` MCP prompt / `bloxd prompt crystallize` / Toolbar `Crystallize` popover.
 
 ## 4. Recent Fixes & Current Repo Delta
 
-- **Latest base commits on `main`:** `85e9b8c` (`a0f736b` ELK layout + `PROJECT_STATE.md`), followed by v0.4 Phase 1.
-- **ELK Hybrid Layout & Collision-Free Routing (`a0f736b`):** `elkjs` (`computeElkLayout` for Nested, `computeElkHierarchicalLayout` for Unified), separated `unified_nodes` / `unified_edge_routes` / `edge_routes` state, selective route invalidation on node move/resize, all-16-pair `buildRoundedOrthoPath` + pure 45° `buildCircuitPath`, and colored wire start port dots.
-- **v0.4 Phase 1 Delta:** Ghost-Node Proposals across `bloxd-core`, `bloxd-cli`, and `bloxd-desktop` + `@dagrejs/dagre` removal (`cargo test --workspace`, `pnpm build`, `cargo build -p bloxd-desktop` passing); global `bloxd.exe` reinstall deferred until after Phase 4.
+- **Latest HEAD on `main`:** `db9c93d` (`feat: v0.4 phase 1`), with v0.4 Phases 2–4 implemented and verified in the working tree (`pnpm build`, `cargo test --workspace` — 13 tests, and `cargo build -p bloxd-desktop` passing).
+- **ELK Hybrid Layout & Routing (`a0f736b`):** `elkjs` (`computeElkLayout` Nested, `computeElkHierarchicalLayout` Unified), separated `unified_nodes` / `unified_edge_routes` / `edge_routes` state, selective route invalidation, rounded 90° & 45° paths, and port dots.
+- **Cleanup & Binary Note:** Removed obsolete `bloxd_v0_3_plan.md`, stale `bindings.generated.ts`, and `node_modules/.vite`. Global `bloxd.exe` reinstall built cleanly in release but hit Windows lock (`Access is denied`, os error 5) while `bloxd.exe` runs as the MCP server; re-run `cargo install --path crates/bloxd-cli --force` when Antigravity is closed.
 
-## 5. Active Planning Thread (v0.4 — AI ↔ App Interaction)
+## 5. Active Planning Thread
 
-Remaining phases in `bloxd_v0_4_plan.md` (Phase 1 complete):
-- **Phase 2 — Live Agent Presence & Activity Feed:** Ephemeral `.bloxd/.agent-state.json` beacon + typed `watcher.rs` events + bottom-right Activity feed.
-- **Phase 3 — Direct Task Dispatch & Agent Queue:** `.bloxd/queue.yaml`, `get_next_task`/`claim_task`/`complete_task` MCP tools, `queue.yaml` watcher, and temp-file Windows CLI runner.
-- **Phase 4 — Moodboard Nodes & Crystallize Workflow:** Sticky notes + `Ctrl+V`/dropped assets under `.bloxd/assets/`, and `crystallize_moodboard` → Ghost-Node proposals.
+- **Next immediate checks:** Live Tauri smoke test of v0.4 Phases 2–4 (`pnpm tauri dev`) + reinstall global `bloxd.exe` when unlocked, then commit and push `main` when satisfied.
 
 ## 6. Long-Term Vision Parking Lot
 

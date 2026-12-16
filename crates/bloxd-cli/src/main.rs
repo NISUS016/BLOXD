@@ -42,6 +42,8 @@ enum Commands {
 enum PromptKind {
     /// Print instructions for mapping a repository into .bloxd/
     Map,
+    /// Print instructions for crystallizing moodboard sticky/image nodes into Ghost-Node proposals
+    Crystallize,
 }
 
 fn find_desktop_binary() -> PathBuf {
@@ -106,6 +108,7 @@ fn main() {
 
         Commands::Prompt { kind } => match kind {
             PromptKind::Map => println!("{}", prompts::MAP_REPO_PROMPT),
+            PromptKind::Crystallize => println!("{}", prompts::CRYSTALLIZE_MOODBOARD_PROMPT),
         },
 
         Commands::Mcp { project } => {

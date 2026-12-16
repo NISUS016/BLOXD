@@ -2,10 +2,12 @@ use bloxd_core::context::{compile_multi_node_context, compile_node_context};
 use bloxd_core::drift::{check_git_drift, mark_nodes_synced};
 use bloxd_core::{
     accept_all_proposals, accept_edge_proposal, accept_node_proposal, auto_place_missing_nodes,
-    init_or_open_project, load_graph, load_layout, parse_checklist_progress, read_node_spec,
-    reject_all_proposals, reject_edge_proposal, reject_node_proposal, save_graph, save_layout,
-    write_node_spec, BloxdError, Edge, EdgeKind, EdgeRoute, Node, NodeKind, NodeLayout, Point2D,
-    Status,
+    cancel_task, claim_task, clear_agent_activity, clear_completed_tasks, complete_task,
+    enqueue_task, get_next_pending_task, init_or_open_project, load_agent_state, load_graph,
+    load_layout, log_activity, parse_checklist_progress, read_moodboard_asset_data_url,
+    read_node_spec, reject_all_proposals, reject_edge_proposal, reject_node_proposal, save_graph,
+    save_layout, save_moodboard_asset, set_active_focus, write_node_spec, BloxdError, Edge,
+    EdgeKind, EdgeRoute, Node, NodeKind, NodeLayout, Point2D, Status, TaskStatus,
 };
 use std::process::Command;
 use tempfile::TempDir;
@@ -24,6 +26,8 @@ fn make_node(id: &str, title: &str, kind: NodeKind, parent_id: Option<&str>) -> 
         synced_commit: None,
         proposed: false,
         proposal_note: None,
+        asset_path: None,
+        sticky_color: None,
     }
 }
 
@@ -397,4 +401,102 @@ fn proposals_accept_reject_and_incremental_unified_placement() {
     assert_eq!(reject_all_proposals(&mut snapshot.graph, Some(&mut snapshot.layout)), 2);
     assert!(snapshot.graph.nodes.iter().all(|n| n.id != "temp2"));
     assert!(snapshot.graph.edges.iter().all(|e| e.id != "e-t2"));
+}
+
+#[test]
+fn presence_gitignore_and_activity_cap() {
+    let dir = TempDir::new().unwrap();
+    init_or_open_project(dir.path()).unwrap();
+
+    let gitignore = std::fs::read_to_string(dir.path().join(".bloxd/.gitignore")).unwrap();
+    assert!(gitignore.contains(".agent-state.json"));
+
+    let focused = set_active_focus(
+        dir.path(),
+        "claude",
+        Some("api".into()),
+        Some("Implementing routes".into()),
+    )
+    .unwrap();
+    assert_eq!(focused.active_agent.as_deref(), Some("claude"));
+    assert_eq!(focused.active_node_id.as_deref(), Some("api"));
+
+    for i in 0..35 {
+        log_activity(dir.path(), "claude", Some("api".into()), &format!("Step {i}")).unwrap();
+    }
+    let loaded = load_agent_state(dir.path()).unwrap();
+    assert_eq!(loaded.recent_activity.len(), 30);
+    assert_eq!(loaded.recent_activity[0].summary, "Step 34");
+
+    let cleared_focus = set_active_focus(dir.path(), "claude", None, None).unwrap();
+    assert!(cleared_focus.active_node_id.is_none());
+
+    let cleared = clear_agent_activity(dir.path()).unwrap();
+    assert!(cleared.recent_activity.is_empty());
+}
+
+#[test]
+fn task_queue_lifecycle_and_presence_linking() {
+    let dir = TempDir::new().unwrap();
+    let mut snapshot = init_or_open_project(dir.path()).unwrap();
+    let mut api = make_node("api", "API Service", NodeKind::Service, None);
+    api.summary = "REST server".into();
+    snapshot.graph.nodes.push(api);
+    save_graph(dir.path(), &snapshot.graph).unwrap();
+
+    let t1 = enqueue_task(dir.path(), vec!["api".into()], "Add rate limiting").unwrap();
+    let t2 = enqueue_task(dir.path(), vec!["api".into()], "Extra cleanup").unwrap();
+
+    let (next, compiled) = get_next_pending_task(dir.path(), &snapshot.graph)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.id, t1.id);
+    assert!(compiled.contains("API Service"));
+    assert!(compiled.contains("Add rate limiting"));
+
+    let claimed = claim_task(dir.path(), &t1.id, "opencode").unwrap();
+    assert_eq!(claimed.status, TaskStatus::Claimed);
+    assert_eq!(
+        load_agent_state(dir.path()).unwrap().active_node_id.as_deref(),
+        Some("api")
+    );
+
+    let done = complete_task(dir.path(), &t1.id, Some("Added token bucket".into())).unwrap();
+    assert_eq!(done.status, TaskStatus::Done);
+    assert!(load_agent_state(dir.path()).unwrap().active_node_id.is_none());
+    assert_eq!(
+        load_agent_state(dir.path()).unwrap().recent_activity[0].summary,
+        "Added token bucket"
+    );
+
+    let after_cancel = cancel_task(dir.path(), &t2.id).unwrap();
+    assert_eq!(after_cancel.tasks.len(), 1);
+    let after_clear = clear_completed_tasks(dir.path()).unwrap();
+    assert!(after_clear.tasks.is_empty());
+}
+
+#[test]
+fn moodboard_assets_roundtrip_and_traversal_guard() {
+    let dir = TempDir::new().unwrap();
+    init_or_open_project(dir.path()).unwrap();
+
+    let rel = save_moodboard_asset(dir.path(), b"\x89PNG\r\n\x1a\n", "png").unwrap();
+    assert!(rel.starts_with("assets/img-"));
+    assert!(dir.path().join(".bloxd").join(&rel).exists());
+
+    let data_url = read_moodboard_asset_data_url(dir.path(), &rel).unwrap();
+    assert!(data_url.starts_with("data:image/png;base64,"));
+
+    assert!(matches!(
+        save_moodboard_asset(dir.path(), b"bad", "exe"),
+        Err(BloxdError::InvalidAssetPath(_))
+    ));
+    assert!(matches!(
+        read_moodboard_asset_data_url(dir.path(), "assets/../../etc/passwd"),
+        Err(BloxdError::InvalidAssetPath(_))
+    ));
+    assert!(matches!(
+        read_moodboard_asset_data_url(dir.path(), "../secret.png"),
+        Err(BloxdError::InvalidAssetPath(_))
+    ));
 }
