@@ -13,7 +13,7 @@
 - **Target OS:** Windows-first (macOS/Linux packaging deferred unless released publicly).
 - **Workspace:**
   - `crates/bloxd-core` — Pure Rust `.bloxd/` schema, atomic storage (`NamedTempFile::persist`), 250 ms debounced `notify` watcher (3×50 ms Windows lock retry), Git drift engine, and scoped context compiler.
-  - `crates/bloxd-cli` — Single Rust binary (`init`, `open`, `prompt map`, `prompt crystallize`, `mcp` JSON-RPC 2.0 stdio server). Installed globally to `C:\Users\NISHCHAL\.cargo\bin\bloxd.exe` and registered in Antigravity (`~/.gemini/config/mcp_config.json`).
+  - `crates/bloxd-cli` — Dual binary crate: `bloxd` (`init`, `open`, `prompt map`, `prompt crystallize`, `mcp` JSON-RPC 2.0 stdio server) + `bloxd-mcp` shadow-copy shim (`mcp_shim.rs`) registered in `~/.gemini/config/mcp_config.json` to prevent Windows file locks during rebuilds (`scripts/setup-mcp-dev.ps1` + Git `post-commit` hook).
   - `apps/bloxd-desktop` — Tauri v2 + `tauri-specta` typed IPC + React, TypeScript, `@xyflow/react`, `elkjs` (primary hierarchical & orthogonal layout engine), `d3-force`, Tailwind CSS, Zustand.
 - **Disk & build hygiene:** `[profile.dev.package."*"] debug = 0` in root `Cargo.toml`; `apps/bloxd-desktop/pnpm-workspace.yaml` sets `allowBuilds: { esbuild: true }` for pnpm v11.
 - **Intentionally deferred:** Visual/aesthetic theme overhaul ("AI vibecoded" look) is parked until core features are mature.
@@ -32,21 +32,24 @@
   - Zero-token Git Drift Detection (`Δ N` badges, `get_drifted_nodes` / `mark_synced` MCP tools, "Copy Sync Prompt").
   - Wire routing settings (`90° Rounded` default, `45° Circuit`, `Smooth Bézier`) in bottom-left React Flow Controls; uniform-height toolbar (`h-7`).
 
-- **v0.4 (AI ↔ App Interaction — Phases 1–4 implemented, `db9c93d` + working tree):**
+- **v0.4 (AI ↔ App Interaction — Phases 1–4 shipped on `main` at `3cbf861`):**
   - **Phase 1 — Ghost-Node Proposals & Cleanup (`db9c93d`):** Removed `@dagrejs/dagre`; `proposed` + `proposal_note` on `Node`/`Edge`, `propose_node` & `propose_edge` MCP tools, translucent dashed Ghost-Node/Edge UI with inline ✓/✕ actions and floating `Accept All | Reject All` bar.
-  - **Phase 2 — Live Agent Presence & Activity Feed:** Ephemeral `.bloxd/.agent-state.json` (gitignored via `.bloxd/.gitignore`), typed `WatchKind` watcher channels (`bloxd://agent-state-updated`), `set_active_focus` & `log_activity` MCP tools, 5-min auto-fading pulsing node badge, and collapsible `ActivityFeed`.
-  - **Phase 3 — Direct Task Dispatch & Agent Queue:** `.bloxd/queue.yaml`, `get_next_task`/`claim_task`/`complete_task` MCP tools (`15` tools total), `bloxd://queue-updated` watcher event, `QueueDrawer` + temp-file Windows CLI runner, and `Queue Task` / `Run in CLI` controls.
-  - **Phase 4 — Moodboard Nodes & Crystallize:** `sticky` / `image` nodes, path-safe `.bloxd/assets/` read/write (base64 `data:` URIs), `MoodboardNode` (`+ Sticky`, 5 swatches, `Ctrl+V`/drop images), and `crystallize_moodboard` MCP prompt / `bloxd prompt crystallize` / Toolbar `Crystallize` popover.
+  - **Phase 2 — Live Agent Presence & Activity Feed (`3cbf861`):** Ephemeral `.bloxd/.agent-state.json` (gitignored via `.bloxd/.gitignore`), typed `WatchKind` watcher channels (`bloxd://agent-state-updated`), `set_active_focus` & `log_activity` MCP tools, 5-min auto-fading pulsing node badge, and collapsible `ActivityFeed`.
+  - **Phase 3 — Direct Task Dispatch & Agent Queue (`3cbf861`):** `.bloxd/queue.yaml`, `get_next_task`/`claim_task`/`complete_task` MCP tools (`15` tools total), `bloxd://queue-updated` watcher event, `QueueDrawer` + temp-file Windows CLI runner, and `Queue Task` / `Run in CLI` controls.
+  - **Phase 4 — Moodboard Nodes & Crystallize (`3cbf861`):** `sticky` / `image` nodes, path-safe `.bloxd/assets/` read/write (base64 `data:` URIs), `MoodboardNode` (`+ Sticky`, 5 swatches, `Ctrl+V`/drop images), and `crystallize_moodboard` MCP prompt / `bloxd prompt crystallize` / Toolbar `Crystallize` popover.
+- **v0.4 UX Polish, Radial Menu & MCP Shadow Shim:**
+  - **Compact Toolbar & Save Indicator:** Hover title shows full project path + 1-click Copy; multi-state colored floppy SVG save indicator (`saved` / `unsaved` / `saving` / `error` / `synced`) with hover dialog + `Ctrl+S` immediate flush; eliminated right-edge clipping (`Open`).
+  - **Expanded Mouse, Placement & Cursors:** Context-aware right-click `RadialMenu` (`Pane`, `Node`, `Selection`, `Edge` rename/kind/jump/delete), cursor-attached click-to-place ghost + inline card editing (`+ Node` / `+ Sticky` from Toolbar & Radial Menu), middle-click layer jump, and action-locked cursors across canvas, handles, resizers, edges, and Graph view.
 
 ## 4. Recent Fixes & Current Repo Delta
 
-- **Latest HEAD on `main`:** `db9c93d` (`feat: v0.4 phase 1`), with v0.4 Phases 2–4 implemented and verified in the working tree (`pnpm build`, `cargo test --workspace` — 13 tests, and `cargo build -p bloxd-desktop` passing).
-- **ELK Hybrid Layout & Routing (`a0f736b`):** `elkjs` (`computeElkLayout` Nested, `computeElkHierarchicalLayout` Unified), separated `unified_nodes` / `unified_edge_routes` / `edge_routes` state, selective route invalidation, rounded 90° & 45° paths, and port dots.
-- **Cleanup & Binary Note:** Removed obsolete `bloxd_v0_3_plan.md`, stale `bindings.generated.ts`, and `node_modules/.vite`. Global `bloxd.exe` reinstall built cleanly in release but hit Windows lock (`Access is denied`, os error 5) while `bloxd.exe` runs as the MCP server; re-run `cargo install --path crates/bloxd-cli --force` when Antigravity is closed.
+- **Latest HEAD base:** `3cbf861` (`feat: v0.4 phases 2-4`), followed by Toolbar/Radial/Placement/Cursor/MCP-shim update (`pnpm build` — 86 modules, `cargo test --workspace` — 13 tests passing, live `bloxd-mcp mcp` stdio handshake verified).
+- **Canvas State & Watcher Fixes:** Split node-builder deps from `layout.viewports` + preserved selection across zoom/pan; wired React Flow `onDelete` to Zustand `deleteNodes`/`deleteEdge` (atomic 1-step undoable persistence); widened `lib.rs` write cooldown to `1200 ms` with `pendingGraphSave`/`inFlightSaves` guard in `applyExternalSnapshot`.
+- **MCP Shadow-Copy Automation:** Added `crates/bloxd-cli/src/mcp_shim.rs` (`bloxd-mcp.exe` installed once to `~/.cargo/bin`) + `scripts/setup-mcp-dev.ps1` + `scripts/hooks/post-commit` so `target\release\bloxd.exe` rebuilds automatically on Rust commits and loads lock-free via `%LOCALAPPDATA%\bloxd\mcp-live\`.
 
 ## 5. Active Planning Thread
 
-- **Next immediate checks:** Live Tauri smoke test of v0.4 Phases 2–4 (`pnpm tauri dev`) + reinstall global `bloxd.exe` when unlocked, then commit and push `main` when satisfied.
+- **Next immediate checks:** End-to-end live verification of agent MCP flows (`propose_node`, `set_active_focus`, `get_next_task`, `crystallize_moodboard`) via the new `bloxd-mcp` shim, followed by the upcoming UI/design-system pass once functionality is confirmed.
 
 ## 6. Long-Term Vision Parking Lot
 

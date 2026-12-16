@@ -1,0 +1,9 @@
+#!/bin/sh
+# Rebuild staged target/release/bloxd.exe when Rust core or CLI files change.
+REPO_ROOT="$(git rev-parse --show-toplevel)" || exit 0
+if git diff-tree --no-commit-id --name-only -r HEAD | grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$)'; then
+  echo "[bloxd hook] Rust CLI/core changed; rebuilding target/release/bloxd.exe..."
+  cargo build --release -p bloxd-cli --bin bloxd --manifest-path "$REPO_ROOT/Cargo.toml" || {
+    echo "[bloxd hook] Warning: cargo build --release -p bloxd-cli --bin bloxd failed" >&2
+  }
+fi

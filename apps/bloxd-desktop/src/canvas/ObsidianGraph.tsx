@@ -58,6 +58,7 @@ export function ObsidianGraph() {
     current: number;
     total: number;
   } | null>(null);
+  const [canvasCursor, setCanvasCursor] = useState<"grab" | "grabbing" | "pointer">("grab");
 
   const simRef = useRef<Simulation<SimNode, SimLink> | null>(null);
   const nodesRef = useRef<SimNode[]>([]);
@@ -419,7 +420,8 @@ export function ObsidianGraph() {
     <div ref={containerRef} className="relative h-full w-full flex-1 bg-slate-950">
       <canvas
         ref={canvasRef}
-        className="block h-full w-full cursor-grab active:cursor-grabbing"
+        style={{ cursor: canvasCursor }}
+        className="block h-full w-full"
         onWheel={(e) => {
           e.preventDefault();
           const canvas = canvasRef.current;
@@ -448,6 +450,7 @@ export function ObsidianGraph() {
           } else {
             isPanningRef.current = true;
           }
+          setCanvasCursor("grabbing");
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
@@ -474,8 +477,11 @@ export function ObsidianGraph() {
           const world = screenToWorld(e.clientX, e.clientY);
           const hit = hitTestNode(world.x, world.y);
           hoveredIdRef.current = hit?.id ?? null;
+          setCanvasCursor(hit ? "pointer" : "grab");
         }}
         onPointerUp={(e) => {
+          const world = screenToWorld(e.clientX, e.clientY);
+          const hoverAfter = hitTestNode(world.x, world.y);
           if (dragNodeRef.current) {
             const hit = dragNodeRef.current;
             hit.fx = null;
@@ -491,10 +497,17 @@ export function ObsidianGraph() {
               setSelection(null, null);
             }
           }
+          setCanvasCursor(hoverAfter ? "pointer" : "grab");
           try {
             (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
           } catch {
             // ignore if not captured
+          }
+        }}
+        onPointerLeave={() => {
+          if (!dragNodeRef.current && !isPanningRef.current) {
+            hoveredIdRef.current = null;
+            setCanvasCursor("grab");
           }
         }}
         onDoubleClick={(e) => {

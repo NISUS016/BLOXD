@@ -26,6 +26,8 @@ import {
 
 export type ViewMode = "nested" | "unified" | "graph";
 export type WireStyle = "ortho" | "circuit" | "bezier";
+export type SaveStatus = "saved" | "unsaved" | "saving" | "error" | "synced";
+export type PlacementKind = "node" | "sticky";
 
 const WIRE_STYLE_KEY = "bloxd.wireStyle";
 const CLI_TEMPLATE_KEY = "bloxd.cliCommandTemplate";
@@ -64,6 +66,7 @@ interface AddNodeInput {
   kind: NodeKind;
   summary?: string;
   parentId?: string | null;
+  pos?: { x: number; y: number };
 }
 
 interface AddEdgeInput {
@@ -97,6 +100,9 @@ interface ProjectState {
   selectedNodeIds: string[];
   selectedEdgeId: string | null;
   inspectedNodeId: string | null;
+  placementMode: PlacementKind | null;
+  placementCursor: { x: number; y: number } | null;
+  inlineEditNodeId: string | null;
   checklists: Record<string, ChecklistProgress>;
   drift: DriftReport | null;
   agentState: AgentState | null;
@@ -104,10 +110,14 @@ interface ProjectState {
   cliCommandTemplate: string;
   loading: boolean;
   saving: boolean;
+  saveStatus: SaveStatus;
+  lastSavedAt: string | null;
+  saveError: string | null;
   error: string | null;
   toast: ToastState | null;
 
   openProject: (path: string) => Promise<void>;
+  flushSave: () => Promise<void>;
   applyExternalSnapshot: (snapshot: ProjectSnapshot) => void;
   applyExternalAgentState: (state: AgentState) => void;
   applyExternalQueue: (queue: TaskQueue) => void;
@@ -125,6 +135,9 @@ interface ProjectState {
     pos?: { x: number; y: number }
   ) => Promise<BloxdNode | null>;
   crystallizeMoodboard: (mode: "copy" | "queue") => Promise<void>;
+  startPlacement: (mode: PlacementKind, cursor?: { x: number; y: number }) => void;
+  cancelPlacement: () => void;
+  setInlineEditNodeId: (nodeId: string | null) => void;
   setCurrentParentId: (parentId: string | null) => void;
   goBackLayer: () => void;
   goForwardLayer: () => void;
@@ -147,10 +160,13 @@ interface ProjectState {
   clearToast: () => void;
 
   addNode: (input: AddNodeInput) => BloxdNode | null;
+  duplicateNode: (id: string) => BloxdNode | null;
   updateNode: (id: string, patch: Partial<BloxdNode>) => void;
   deleteNode: (id: string) => void;
+  deleteNodes: (ids: string[]) => void;
 
   addEdge: (input: AddEdgeInput) => BloxdEdge | null;
+  updateEdge: (id: string, patch: Partial<BloxdEdge>) => void;
   deleteEdge: (id: string) => void;
 
   acceptNodeProposal: (id: string) => void;
@@ -171,7 +187,11 @@ interface ProjectState {
 
 let graphSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let syncedFlashTimer: ReturnType<typeof setTimeout> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingGraphSave = false;
+let pendingLayoutSave = false;
+let inFlightSaves = 0;
 
 function slugifyId(title: string, existingIds: Set<string>): string {
   const base =
@@ -295,40 +315,91 @@ function pruneLayoutForRemoved(
 }
 
 export const useProjectStore = create<ProjectState>((set, get) => {
+  const clearSyncedFlash = () => {
+    if (syncedFlashTimer) {
+      clearTimeout(syncedFlashTimer);
+      syncedFlashTimer = null;
+    }
+  };
+
+  const commitSaveGraphNow = async () => {
+    const g = get().graph;
+    if (!g) return;
+    inFlightSaves += 1;
+    set({ saving: true, saveStatus: "saving", saveError: null });
+    try {
+      await commands.saveGraph(g);
+      inFlightSaves = Math.max(0, inFlightSaves - 1);
+      const stillPending = pendingGraphSave || pendingLayoutSave || inFlightSaves > 0;
+      set({
+        saving: inFlightSaves > 0,
+        saveStatus: stillPending ? (inFlightSaves > 0 ? "saving" : "unsaved") : "saved",
+        lastSavedAt: stillPending ? get().lastSavedAt : new Date().toLocaleTimeString(),
+        saveError: null,
+        error: null,
+      });
+    } catch (err) {
+      inFlightSaves = Math.max(0, inFlightSaves - 1);
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        saving: inFlightSaves > 0,
+        saveStatus: "error",
+        saveError: msg,
+        error: msg,
+      });
+    }
+  };
+
+  const commitSaveLayoutNow = async () => {
+    const l = get().layout;
+    if (!l) return;
+    inFlightSaves += 1;
+    set({ saving: true, saveStatus: "saving", saveError: null });
+    try {
+      await commands.saveLayout(l);
+      inFlightSaves = Math.max(0, inFlightSaves - 1);
+      const stillPending = pendingGraphSave || pendingLayoutSave || inFlightSaves > 0;
+      set({
+        saving: inFlightSaves > 0,
+        saveStatus: stillPending ? (inFlightSaves > 0 ? "saving" : "unsaved") : "saved",
+        lastSavedAt: stillPending ? get().lastSavedAt : new Date().toLocaleTimeString(),
+        saveError: null,
+        error: null,
+      });
+    } catch (err) {
+      inFlightSaves = Math.max(0, inFlightSaves - 1);
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        saving: inFlightSaves > 0,
+        saveStatus: "error",
+        saveError: msg,
+        error: msg,
+      });
+    }
+  };
+
   const scheduleSaveGraph = () => {
+    clearSyncedFlash();
     if (graphSaveTimer) clearTimeout(graphSaveTimer);
-    set({ saving: true });
-    graphSaveTimer = setTimeout(async () => {
-      const g = get().graph;
-      if (!g) return;
-      try {
-        await commands.saveGraph(g);
-        set({ saving: false, error: null });
-      } catch (err) {
-        set({
-          saving: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }, 300);
+    pendingGraphSave = true;
+    set({ saving: true, saveStatus: "unsaved", saveError: null });
+    graphSaveTimer = setTimeout(() => {
+      graphSaveTimer = null;
+      pendingGraphSave = false;
+      void commitSaveGraphNow();
+    }, 350);
   };
 
   const scheduleSaveLayout = () => {
+    clearSyncedFlash();
     if (layoutSaveTimer) clearTimeout(layoutSaveTimer);
-    set({ saving: true });
-    layoutSaveTimer = setTimeout(async () => {
-      const l = get().layout;
-      if (!l) return;
-      try {
-        await commands.saveLayout(l);
-        set({ saving: false, error: null });
-      } catch (err) {
-        set({
-          saving: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }, 300);
+    pendingLayoutSave = true;
+    set({ saving: true, saveStatus: "unsaved", saveError: null });
+    layoutSaveTimer = setTimeout(() => {
+      layoutSaveTimer = null;
+      pendingLayoutSave = false;
+      void commitSaveLayoutNow();
+    }, 350);
   };
 
   const triggerToast = (
@@ -359,6 +430,9 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     selectedNodeIds: [],
     selectedEdgeId: null,
     inspectedNodeId: null,
+    placementMode: null,
+    placementCursor: null,
+    inlineEditNodeId: null,
     checklists: {},
     drift: null,
     agentState: null,
@@ -366,11 +440,50 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     cliCommandTemplate: loadInitialCliTemplate(),
     loading: false,
     saving: false,
+    saveStatus: "saved",
+    lastSavedAt: null,
+    saveError: null,
     error: null,
     toast: null,
 
     showToast: triggerToast,
     clearToast: () => set({ toast: null }),
+
+    flushSave: async () => {
+      const { graph, layout, saveStatus } = get();
+      if (!graph) return;
+      clearSyncedFlash();
+      const hadGraphTimer = Boolean(graphSaveTimer || pendingGraphSave);
+      const hadLayoutTimer = Boolean(layoutSaveTimer || pendingLayoutSave);
+      if (graphSaveTimer) {
+        clearTimeout(graphSaveTimer);
+        graphSaveTimer = null;
+      }
+      if (layoutSaveTimer) {
+        clearTimeout(layoutSaveTimer);
+        layoutSaveTimer = null;
+      }
+      pendingGraphSave = false;
+      pendingLayoutSave = false;
+
+      const jobs: Promise<void>[] = [];
+      if (hadGraphTimer || saveStatus === "unsaved" || saveStatus === "error") {
+        jobs.push(commitSaveGraphNow());
+      }
+      if (layout && (hadLayoutTimer || saveStatus === "unsaved" || saveStatus === "error")) {
+        jobs.push(commitSaveLayoutNow());
+      }
+      if (jobs.length === 0) {
+        jobs.push(commitSaveGraphNow());
+        if (layout) jobs.push(commitSaveLayoutNow());
+      }
+      await Promise.all(jobs);
+      if (get().saveStatus === "saved") {
+        triggerToast("Saved graph & layout to .bloxd/", "success");
+      } else if (get().saveError) {
+        triggerToast(`Save failed: ${get().saveError}`, "error");
+      }
+    },
 
     openProject: async (path: string) => {
       set({ loading: true, error: null });
@@ -397,6 +510,10 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           selectedEdgeId: null,
           inspectedNodeId: null,
           loading: false,
+          saving: false,
+          saveStatus: "saved",
+          lastSavedAt: new Date().toLocaleTimeString(),
+          saveError: null,
         });
         get().checkDrift();
       } catch (err) {
@@ -408,8 +525,13 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     },
 
     applyExternalSnapshot: (snapshot) => {
+      if (pendingGraphSave || inFlightSaves > 0) {
+        // Skip stale disk reload while local mutations are pending or flushing to disk.
+        return;
+      }
       const { currentParentId, selectedNodeId, selectedNodeIds } = get();
       const nodeIds = new Set(snapshot.graph.nodes.map((n) => n.id));
+      clearSyncedFlash();
       set({
         graph: snapshot.graph,
         layout: snapshot.layout,
@@ -421,7 +543,16 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         selectedNodeId:
           selectedNodeId && nodeIds.has(selectedNodeId) ? selectedNodeId : null,
         selectedNodeIds: selectedNodeIds.filter((id) => nodeIds.has(id)),
+        saveStatus: "synced",
+        lastSavedAt: new Date().toLocaleTimeString(),
+        saveError: null,
       });
+      syncedFlashTimer = setTimeout(() => {
+        syncedFlashTimer = null;
+        if (get().saveStatus === "synced") {
+          set({ saveStatus: "saved" });
+        }
+      }, 3000);
       get().checkDrift();
       triggerToast("Synced .bloxd/ changes from disk", "info");
     },
@@ -646,6 +777,23 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       }
     },
 
+    startPlacement: (mode, cursor) => {
+      const cur = get().placementMode;
+      if (cur === mode) {
+        set({ placementMode: null, placementCursor: null });
+        return;
+      }
+      set({
+        placementMode: mode,
+        placementCursor: cursor ?? null,
+        inlineEditNodeId: null,
+      });
+    },
+
+    cancelPlacement: () => set({ placementMode: null, placementCursor: null }),
+
+    setInlineEditNodeId: (inlineEditNodeId) => set({ inlineEditNodeId }),
+
     setCurrentParentId: (parentId) => {
       const { layerHistory, historyIndex } = get();
       if (layerHistory[historyIndex] === parentId) {
@@ -760,7 +908,14 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     },
 
     setViewMode: (viewMode) =>
-      set({ viewMode, selectedNodeId: null, selectedEdgeId: null }),
+      set({
+        viewMode,
+        selectedNodeId: null,
+        selectedEdgeId: null,
+        placementMode: null,
+        placementCursor: null,
+        inlineEditNodeId: null,
+      }),
 
     setWireStyle: (wireStyle) => {
       try {
@@ -886,8 +1041,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       }
     },
 
-    addNode: ({ title, kind, summary = "", parentId }) => {
-      const { graph, layout, currentParentId, undoStack } = get();
+    addNode: ({ title, kind, summary = "", parentId, pos }) => {
+      const { graph, layout, currentParentId, viewMode, undoStack } = get();
       if (!graph || !layout) return null;
       const nextUndo = [
         ...undoStack,
@@ -912,10 +1067,15 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       const siblings = graph.nodes.filter(
         (n) => (n.parent_id ?? null) === resolvedParent
       );
-      const slot = findFreeSlot(siblings, layout);
+      const slot =
+        pos && viewMode !== "unified"
+          ? { x: Math.round(pos.x), y: Math.round(pos.y) }
+          : findFreeSlot(siblings, layout);
       const unifiedSlot =
         layout.unified_nodes && Object.keys(layout.unified_nodes).length > 0
-          ? findFreeSlot(siblings, { ...layout, nodes: layout.unified_nodes })
+          ? pos && viewMode === "unified"
+            ? { x: Math.round(pos.x), y: Math.round(pos.y) }
+            : findFreeSlot(siblings, { ...layout, nodes: layout.unified_nodes })
           : null;
 
       const nextGraph: Graph = {
@@ -957,11 +1117,70 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         undoStack: nextUndo,
         redoStack: [],
         selectedNodeId: id,
+        selectedNodeIds: [id],
         selectedEdgeId: null,
       });
       scheduleSaveGraph();
       scheduleSaveLayout();
       return newNode;
+    },
+
+    duplicateNode: (id) => {
+      const { graph, layout, undoStack } = get();
+      if (!graph || !layout) return null;
+      const orig = graph.nodes.find((n) => n.id === id);
+      if (!orig) return null;
+
+      const nextUndo = [
+        ...undoStack,
+        { graph: structuredClone(graph), layout: structuredClone(layout) },
+      ].slice(-MAX_UNDO_HISTORY);
+
+      const existingIds = new Set(graph.nodes.map((n) => n.id));
+      const newId = slugifyId(`${orig.title} copy`, existingIds);
+      const copyNode: BloxdNode = {
+        ...structuredClone(orig),
+        id: newId,
+        title: `${orig.title} (Copy)`,
+        spec_file: orig.kind === "sticky" || orig.kind === "image" ? null : `specs/${newId}.md`,
+      };
+
+      const origRect = layout.nodes[id] ?? { x: 100, y: 100, width: 260, height: 136 };
+      const copyRect = {
+        ...origRect,
+        x: origRect.x + 40,
+        y: origRect.y + 40,
+      };
+      const origUnified = layout.unified_nodes?.[id];
+
+      set({
+        graph: {
+          ...graph,
+          updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+          nodes: [...graph.nodes, copyNode],
+        },
+        layout: {
+          ...layout,
+          nodes: { ...layout.nodes, [newId]: copyRect },
+          ...(layout.unified_nodes && origUnified
+            ? {
+                unified_nodes: {
+                  ...layout.unified_nodes,
+                  [newId]: { ...origUnified, x: origUnified.x + 40, y: origUnified.y + 40 },
+                },
+              }
+            : {}),
+        },
+        undoStack: nextUndo,
+        redoStack: [],
+        selectedNodeId: newId,
+        selectedNodeIds: [newId],
+        selectedEdgeId: null,
+      });
+      scheduleSaveGraph();
+      scheduleSaveLayout();
+      triggerToast(`Duplicated "${orig.title}"`, "success");
+      return copyNode;
     },
 
     updateNode: (id, patch) => {
@@ -981,14 +1200,23 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     },
 
     deleteNode: (id) => {
-      const { graph, layout, currentParentId, selectedNodeId, undoStack } = get();
-      if (!graph || !layout) return;
+      get().deleteNodes([id]);
+    },
+
+    deleteNodes: (ids) => {
+      const { graph, layout, currentParentId, selectedNodeId, selectedNodeIds, inspectedNodeId, undoStack } = get();
+      if (!graph || !layout || ids.length === 0) return;
       const nextUndo = [
         ...undoStack,
         { graph: structuredClone(graph), layout: structuredClone(layout) },
       ].slice(-MAX_UNDO_HISTORY);
 
-      const toDelete = collectDescendants(graph.nodes, id);
+      const toDelete = new Set<string>();
+      for (const id of ids) {
+        for (const d of collectDescendants(graph.nodes, id)) {
+          toDelete.add(d);
+        }
+      }
       const removedEdgeIds = new Set(
         graph.edges
           .filter((e) => toDelete.has(e.source) || toDelete.has(e.target))
@@ -1018,10 +1246,11 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           selectedNodeId && toDelete.has(selectedNodeId)
             ? null
             : selectedNodeId,
+        selectedNodeIds: selectedNodeIds.filter((sid) => !toDelete.has(sid)),
         inspectedNodeId:
-          get().inspectedNodeId && toDelete.has(get().inspectedNodeId!)
+          inspectedNodeId && toDelete.has(inspectedNodeId)
             ? null
-            : get().inspectedNodeId,
+            : inspectedNodeId,
       });
       scheduleSaveGraph();
       scheduleSaveLayout();
@@ -1057,9 +1286,29 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       return newEdge;
     },
 
+    updateEdge: (id, patch) => {
+      const { graph, layout, undoStack } = get();
+      if (!graph || !layout) return;
+      const nextUndo = [
+        ...undoStack,
+        { graph: structuredClone(graph), layout: structuredClone(layout) },
+      ].slice(-MAX_UNDO_HISTORY);
+      set({
+        graph: {
+          ...graph,
+          updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+          edges: graph.edges.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+        },
+        undoStack: nextUndo,
+        redoStack: [],
+      });
+      scheduleSaveGraph();
+    },
+
     deleteEdge: (id) => {
       const { graph, layout, selectedEdgeId, undoStack } = get();
       if (!graph || !layout) return;
+      if (!graph.edges.some((e) => e.id === id)) return;
       const nextUndo = [
         ...undoStack,
         { graph: structuredClone(graph), layout: structuredClone(layout) },

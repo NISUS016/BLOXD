@@ -447,6 +447,7 @@ export const BloxdEdge = memo(function BloxdEdge({
           <div
             onPointerDown={(e) => {
               e.stopPropagation();
+              document.body.dataset.bloxdCursor = "grabbing";
               dragStartRef.current = {
                 clientX: e.clientX,
                 clientY: e.clientY,
@@ -469,6 +470,7 @@ export const BloxdEdge = memo(function BloxdEdge({
               );
             }}
             onPointerUp={(e) => {
+              delete document.body.dataset.bloxdCursor;
               if (!dragStartRef.current) return;
               e.stopPropagation();
               const zoom = getZoom() || 1;
@@ -486,6 +488,13 @@ export const BloxdEdge = memo(function BloxdEdge({
               } catch {
                 // ignore
               }
+            }}
+            onPointerCancel={() => {
+              delete document.body.dataset.bloxdCursor;
+              dragStartRef.current = null;
+            }}
+            onLostPointerCapture={() => {
+              delete document.body.dataset.bloxdCursor;
             }}
             onDoubleClick={(e) => {
               e.stopPropagation();

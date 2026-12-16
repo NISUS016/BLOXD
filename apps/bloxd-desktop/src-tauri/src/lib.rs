@@ -101,7 +101,7 @@ fn open_project(
             WatchKind::Graph => {
                 if let Ok(guard) = last_write.lock() {
                     if let Some(t) = *guard {
-                        if t.elapsed() < Duration::from_millis(600) {
+                        if t.elapsed() < Duration::from_millis(1200) {
                             return;
                         }
                     }
@@ -146,7 +146,9 @@ fn open_project(
 fn save_graph(graph: Graph, state: State<'_, AppState>) -> Result<(), String> {
     let dir = current_project_dir(&state)?;
     mark_internal_write(&state);
-    core_save_graph(&dir, &graph).map_err(|e| e.to_string())
+    let res = core_save_graph(&dir, &graph).map_err(|e| e.to_string());
+    mark_internal_write(&state);
+    res
 }
 
 #[tauri::command]
@@ -172,7 +174,9 @@ fn write_node_spec(
 ) -> Result<(), String> {
     let dir = current_project_dir(&state)?;
     mark_internal_write(&state);
-    core_write_node_spec(&dir, &node_id, &content).map_err(|e| e.to_string())
+    let res = core_write_node_spec(&dir, &node_id, &content).map_err(|e| e.to_string());
+    mark_internal_write(&state);
+    res
 }
 
 #[tauri::command]
@@ -211,7 +215,9 @@ fn mark_nodes_synced(
     let dir = current_project_dir(&state)?;
     let mut graph = load_graph(&dir).map_err(|e| e.to_string())?;
     mark_internal_write(&state);
-    core_mark_nodes_synced(&dir, &mut graph, &node_ids).map_err(|e| e.to_string())
+    let res = core_mark_nodes_synced(&dir, &mut graph, &node_ids).map_err(|e| e.to_string());
+    mark_internal_write(&state);
+    res
 }
 
 #[tauri::command]

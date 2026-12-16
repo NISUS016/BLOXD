@@ -29,10 +29,17 @@ export function App() {
     goForwardLayer,
     undo,
     redo,
+    flushSave,
     copySelectedContext,
   } = useProjectStore();
   const [addNodeOpen, setAddNodeOpen] = useState(false);
+  const [addNodePos, setAddNodePos] = useState<{ x: number; y: number } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const openAddNodeAt = (pos?: { x: number; y: number }) => {
+    setAddNodePos(pos ?? null);
+    setAddNodeOpen(true);
+  };
 
   // Open initial project if launched via `bloxd open <path>` (--open <path>)
   useEffect(() => {
@@ -82,6 +89,12 @@ export function App() {
         target?.tagName === "TEXTAREA" ||
         target?.tagName === "SELECT" ||
         target?.isContentEditable;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void flushSave();
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -164,6 +177,7 @@ export function App() {
   }, [
     ascendLayer,
     copySelectedContext,
+    flushSave,
     goBackLayer,
     goForwardLayer,
     redo,
@@ -186,7 +200,7 @@ export function App() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       <Toolbar
-        onOpenAddNode={() => setAddNodeOpen(true)}
+        onOpenAddNode={() => openAddNodeAt()}
         onOpenPalette={() => setPaletteOpen(true)}
       />
       <Breadcrumbs />
@@ -225,17 +239,24 @@ export function App() {
           {viewMode === "graph" ? (
             <ObsidianGraph />
           ) : (
-            <ArchitectureCanvas onRequestAddNode={() => setAddNodeOpen(true)} />
+            <ArchitectureCanvas />
           )}
           <NodeInspector />
         </div>
       )}
 
-      <AddNodeModal open={addNodeOpen} onClose={() => setAddNodeOpen(false)} />
+      <AddNodeModal
+        open={addNodeOpen}
+        spawnPos={addNodePos}
+        onClose={() => {
+          setAddNodeOpen(false);
+          setAddNodePos(null);
+        }}
+      />
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        onOpenAddNode={() => setAddNodeOpen(true)}
+        onOpenAddNode={() => openAddNodeAt()}
       />
       <Toast />
     </div>

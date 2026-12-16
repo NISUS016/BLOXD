@@ -4,6 +4,7 @@ import { useProjectStore } from "../store/useProjectStore";
 
 interface AddNodeModalProps {
   open: boolean;
+  spawnPos?: { x: number; y: number } | null;
   onClose: () => void;
 }
 
@@ -18,7 +19,7 @@ const NODE_KINDS: NodeKind[] = [
   "image",
 ];
 
-export function AddNodeModal({ open, onClose }: AddNodeModalProps) {
+export function AddNodeModal({ open, spawnPos, onClose }: AddNodeModalProps) {
   const { addNode, currentParentId } = useProjectStore();
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState<NodeKind>("module");
@@ -34,6 +35,7 @@ export function AddNodeModal({ open, onClose }: AddNodeModalProps) {
       kind,
       summary: summary.trim(),
       parentId: currentParentId,
+      pos: spawnPos ?? undefined,
     });
     setTitle("");
     setSummary("");

@@ -1,7 +1,33 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useProjectStore } from "../store/useProjectStore";
+import { SaveStatus, useProjectStore } from "../store/useProjectStore";
 import { QueueDrawer } from "./QueueDrawer";
+
+function SaveFloppyIcon({ status }: { status: SaveStatus }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`h-4 w-4 ${status === "saving" ? "animate-pulse" : ""}`}
+    >
+      <path d="M4 3.5h9.5L16.5 6.5V16a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" />
+      <path d="M6.5 3.5v4h6v-4" />
+      {status === "saved" ? (
+        <path d="m7.2 12.6 2 2 3.8-3.8" strokeWidth={1.9} />
+      ) : status === "synced" ? (
+        <path d="M7 12.5h6m-2-2 2 2-2 2" strokeWidth={1.8} />
+      ) : status === "error" ? (
+        <path d="M10 10.6v2.8m0 2h.01" strokeWidth={2} />
+      ) : (
+        <rect x="6.5" y="10.5" width="7" height="4.5" rx="0.6" />
+      )}
+    </svg>
+  );
+}
 
 interface ToolbarProps {
   onOpenAddNode: () => void;
@@ -17,17 +43,21 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
     viewMode,
     layoutDirection,
     snapToGrid,
+    placementMode,
     selectedNodeId,
     selectedNodeIds,
     selectedEdgeId,
     loading,
-    saving,
+    saveStatus,
+    lastSavedAt,
+    saveError,
     openProject,
+    flushSave,
     setViewMode,
     setLayoutDirection,
     toggleSnapToGrid,
     autoLayoutCurrentLayer,
-    addStickyNode,
+    startPlacement,
     crystallizeMoodboard,
     deleteNode,
     deleteEdge,
@@ -36,11 +66,71 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
     markSynced,
     copyDriftSyncPrompt,
     jumpToNode,
+    showToast,
   } = useProjectStore();
 
   const [driftOpen, setDriftOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [crystallizeOpen, setCrystallizeOpen] = useState(false);
+  const [pathHovered, setPathHovered] = useState(false);
+  const [pathCopied, setPathCopied] = useState(false);
+  const [saveHovered, setSaveHovered] = useState(false);
+
+  useEffect(() => {
+    if (!pathCopied) return;
+    const t = setTimeout(() => setPathCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [pathCopied]);
+
+  const handleCopyPath = async () => {
+    if (!projectPath) return;
+    try {
+      await navigator.clipboard.writeText(projectPath);
+      setPathCopied(true);
+      showToast("Copied project path", "success");
+    } catch {
+      showToast("Failed to copy path", "error");
+    }
+  };
+
+  const saveMeta: Record<
+    SaveStatus,
+    { label: string; desc: string; pill: string; dot: string }
+  > = {
+    saved: {
+      label: "Saved",
+      desc: lastSavedAt ? `All changes synced at ${lastSavedAt}` : "All changes synced to .bloxd/",
+      pill: "border-emerald-500/40 bg-emerald-500/12 text-emerald-400 hover:bg-emerald-500/20",
+      dot: "bg-emerald-400",
+    },
+    unsaved: {
+      label: "Not Saved",
+      desc: "Unsaved changes — click or press Ctrl+S to save",
+      pill: "border-rose-500/55 bg-rose-500/15 text-rose-400 hover:bg-rose-500/25",
+      dot: "bg-rose-400 animate-pulse",
+    },
+    saving: {
+      label: "Saving…",
+      desc: "Writing .bloxd/ changes to disk",
+      pill: "border-amber-500/50 bg-amber-500/15 text-amber-300",
+      dot: "bg-amber-400 animate-pulse",
+    },
+    error: {
+      label: "Save Failed",
+      desc: saveError ?? "Could not write to disk — click to retry",
+      pill: "border-rose-500/80 bg-rose-500/25 text-rose-300 hover:bg-rose-500/35",
+      dot: "bg-rose-500",
+    },
+    synced: {
+      label: "Synced",
+      desc: lastSavedAt
+        ? `Loaded external agent update at ${lastSavedAt}`
+        : "Reloaded external .bloxd/ update",
+      pill: "border-sky-500/45 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25",
+      dot: "bg-sky-400",
+    },
+  };
+  const currentSaveMeta = saveMeta[saveStatus];
 
   const driftedEntries = Object.entries(drift?.drifted ?? {});
   const driftedCount = driftedEntries.length;
@@ -73,25 +163,96 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
   const nextDirection = layoutDirection === "LR" ? "TB" : "LR";
 
   return (
-    <header className="relative flex items-center justify-between border-b border-slate-800 bg-slate-950 px-4 py-2.5">
-      <div className="flex items-center gap-3">
-        <span className="rounded bg-blue-500/15 px-2 py-0.5 font-mono text-sm font-semibold text-blue-400">
+    <header className="relative z-40 flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-950 px-3 py-2">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="shrink-0 rounded bg-blue-500/15 px-2 py-0.5 font-mono text-sm font-semibold text-blue-400">
           bloxd
         </span>
         {graph ? (
           <>
-            <span className="text-sm font-medium text-slate-200">
-              {graph.project}
-            </span>
-            <span
-              className="max-w-xs truncate text-xs text-slate-500"
-              title={projectPath ?? ""}
+            {/* Project title with hover path dialog & 1-click copy */}
+            <div
+              className="relative min-w-0"
+              onMouseEnter={() => setPathHovered(true)}
+              onMouseLeave={() => setPathHovered(false)}
             >
-              {projectPath}
-            </span>
-            <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[11px] text-slate-400 ring-1 ring-slate-800">
-              {saving ? "Saving…" : "Saved"}
-            </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyPath()}
+                className="flex max-w-[180px] cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-slate-200 transition hover:bg-slate-900 hover:text-white"
+              >
+                <span className="truncate">{graph.project}</span>
+              </button>
+
+              {pathHovered && projectPath && (
+                <div className="absolute left-0 top-full z-50 w-80 max-w-[calc(100vw-2rem)] pt-1.5">
+                  <div className="rounded-xl border border-slate-700/90 bg-slate-900/95 p-3 shadow-2xl backdrop-blur-md">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Project Directory
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyPath()}
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                          pathCopied
+                            ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
+                            : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        }`}
+                      >
+                        {pathCopied ? "✓ Copied" : "Copy"}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPath()}
+                      title="Click to copy path"
+                      className="w-full cursor-pointer break-all rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5 text-left font-mono text-[11px] text-slate-300 transition hover:border-blue-500/50 hover:text-white"
+                    >
+                      {projectPath}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Save state icon with colored SVG states & hover dialogue below */}
+            <div
+              className="relative shrink-0"
+              onMouseEnter={() => setSaveHovered(true)}
+              onMouseLeave={() => setSaveHovered(false)}
+            >
+              <button
+                type="button"
+                onClick={() => void flushSave()}
+                aria-label={currentSaveMeta.label}
+                className={`relative inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border transition ${currentSaveMeta.pill}`}
+              >
+                <SaveFloppyIcon status={saveStatus} />
+                {saveStatus === "unsaved" && (
+                  <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-slate-950" />
+                )}
+              </button>
+
+              {saveHovered && (
+                <div className="absolute left-0 top-full z-50 w-60 pt-1.5">
+                  <div className="rounded-xl border border-slate-700/90 bg-slate-900/95 p-2.5 shadow-2xl backdrop-blur-md">
+                    <div className="flex items-center gap-2">
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${currentSaveMeta.dot}`} />
+                      <span className="text-xs font-semibold text-slate-100">
+                        {currentSaveMeta.label}
+                      </span>
+                      <kbd className="ml-auto rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                        Ctrl+S
+                      </kbd>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-snug text-slate-400">
+                      {currentSaveMeta.desc}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
           </>
         ) : (
           <span className="text-xs text-slate-400">No project opened</span>
@@ -105,28 +266,53 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
               type="button"
               onClick={onOpenPalette}
               title="Quick jump / add (Ctrl+K)"
-              className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-slate-800 bg-slate-900 px-2.5 text-xs text-slate-400 transition hover:border-slate-700 hover:text-slate-200"
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-slate-800 bg-slate-900 px-2 text-xs text-slate-400 transition hover:border-slate-700 hover:text-slate-200"
             >
-              Jump… <kbd className="ml-1.5 text-[10px] text-slate-500">Ctrl+K</kbd>
+              Jump… <kbd className="ml-1 text-[10px] text-slate-500">^K</kbd>
             </button>
 
             <button
               type="button"
-              onClick={onOpenAddNode}
-              className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md bg-blue-600 px-2.5 text-xs font-medium text-white transition hover:bg-blue-500"
+              onClick={(e) => {
+                if (viewMode === "graph") {
+                  onOpenAddNode();
+                } else {
+                  startPlacement("node", { x: e.clientX, y: e.clientY });
+                }
+              }}
+              title={
+                viewMode === "graph"
+                  ? "Create a new node"
+                  : placementMode === "node"
+                  ? "Click canvas to place node (Esc to cancel)"
+                  : "Pick up a node and click canvas to place & edit"
+              }
+              className={`inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-white transition ${
+                placementMode === "node"
+                  ? "bg-blue-500 ring-2 ring-blue-300 ring-offset-1 ring-offset-slate-950"
+                  : "bg-blue-600 hover:bg-blue-500"
+              }`}
             >
-              + Add Node
+              {placementMode === "node" ? "Place Node…" : "+ Node"}
             </button>
 
             {viewMode !== "graph" && (
               <>
                 <button
                   type="button"
-                  onClick={() => addStickyNode()}
-                  title="Add moodboard sticky note (or Ctrl+V to paste an image)"
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25"
+                  onClick={(e) => startPlacement("sticky", { x: e.clientX, y: e.clientY })}
+                  title={
+                    placementMode === "sticky"
+                      ? "Click canvas to place sticky note (Esc to cancel)"
+                      : "Pick up a sticky note and click canvas to place & edit (or Ctrl+V for images)"
+                  }
+                  className={`inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2 text-xs font-medium transition ${
+                    placementMode === "sticky"
+                      ? "border-amber-300 bg-amber-500/35 text-amber-100 ring-2 ring-amber-300/70"
+                      : "border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                  }`}
                 >
-                  + Sticky
+                  {placementMode === "sticky" ? "Place Sticky…" : "+ Sticky"}
                 </button>
 
                 {hasMoodboardItems && (
@@ -139,7 +325,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                         setQueueOpen(false);
                       }}
                       title="Synthesize sticky & image moodboard nodes into Ghost-Node proposals"
-                      className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 text-xs font-medium text-violet-200 transition hover:bg-violet-500/25"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-violet-500/40 bg-violet-500/15 px-2 text-xs font-medium text-violet-200 transition hover:bg-violet-500/25"
                     >
                       Crystallize
                     </button>
@@ -180,7 +366,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                     type="button"
                     onClick={() => autoLayoutCurrentLayer(layoutDirection)}
                     title={`Arrange nodes cleanly with ELK (${layoutDirection})`}
-                    className="inline-flex h-full cursor-pointer items-center whitespace-nowrap px-2.5 font-medium text-slate-200 transition hover:bg-slate-800"
+                    className="inline-flex h-full cursor-pointer items-center whitespace-nowrap px-2 font-medium text-slate-200 transition hover:bg-slate-800"
                   >
                     Auto-Layout
                   </button>
@@ -191,7 +377,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                       autoLayoutCurrentLayer(nextDirection);
                     }}
                     title="Switch ELK layout direction (LR / TB)"
-                    className="inline-flex h-full cursor-pointer items-center whitespace-nowrap border-l border-slate-800 px-2 font-mono text-[11px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+                    className="inline-flex h-full cursor-pointer items-center whitespace-nowrap border-l border-slate-800 px-1.5 font-mono text-[11px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
                   >
                     {layoutDirection}
                   </button>
@@ -201,7 +387,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                   type="button"
                   onClick={toggleSnapToGrid}
                   title="Toggle 20px Snap-to-Grid"
-                  className={`inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition ${
+                  className={`inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2 text-xs font-medium transition ${
                     snapToGrid
                       ? "border-blue-500/40 bg-blue-500/15 text-blue-300"
                       : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
@@ -220,7 +406,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                 setCrystallizeOpen(false);
               }}
               title="Open Agent Task Queue & CLI Runner Settings"
-              className={`inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition ${
+              className={`inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2 text-xs font-medium transition ${
                 activeQueueCount > 0
                   ? "border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
                   : "border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700"
@@ -237,13 +423,13 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                   setDriftOpen((v) => !v);
                 }}
                 title="Check Git drift against linked_files"
-                className={`inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition ${
+                className={`inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2 text-xs font-medium transition ${
                   driftedCount > 0
                     ? "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
                     : "border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700"
                 }`}
               >
-                {driftedCount > 0 ? `Drift Δ ${driftedCount}` : "Check Drift"}
+                {driftedCount > 0 ? `Drift Δ ${driftedCount}` : "Drift"}
               </button>
 
               {driftOpen && (
@@ -343,11 +529,11 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                 type="button"
                 onClick={() => copySelectedContext()}
                 title="Copy scoped context (Ctrl+Shift+C)"
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-blue-500/40 bg-blue-950/40 px-2.5 text-xs font-medium text-blue-300 transition hover:bg-blue-900/60"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-blue-500/40 bg-blue-950/40 px-2 text-xs font-medium text-blue-300 transition hover:bg-blue-900/60"
               >
                 {selectedNodeIds.length >= 2
-                  ? `Copy Slice (${selectedNodeIds.length})`
-                  : "Copy Context"}
+                  ? `Slice (${selectedNodeIds.length})`
+                  : "Context"}
               </button>
             )}
 
@@ -355,9 +541,10 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
               <button
                 type="button"
                 onClick={handleDeleteSelected}
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-rose-500/40 bg-rose-950/40 px-2.5 text-xs font-medium text-rose-300 transition hover:bg-rose-900/60"
+                title={`Delete selected ${selectedNodeId ? "node" : "edge"} (Del)`}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-rose-500/40 bg-rose-950/40 px-2 text-xs font-medium text-rose-300 transition hover:bg-rose-900/60"
               >
-                Delete {selectedNodeId ? "Node" : "Edge"}
+                Delete
               </button>
             )}
 
@@ -365,7 +552,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
               <button
                 type="button"
                 onClick={() => setViewMode("nested")}
-                className={`inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded px-2.5 font-medium transition ${
+                className={`inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded px-2 font-medium transition ${
                   viewMode === "nested"
                     ? "bg-slate-800 text-slate-100"
                     : "text-slate-400 hover:text-slate-200"
@@ -376,7 +563,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
               <button
                 type="button"
                 onClick={() => setViewMode("unified")}
-                className={`inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded px-2.5 font-medium transition ${
+                className={`inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded px-2 font-medium transition ${
                   viewMode === "unified"
                     ? "bg-slate-800 text-slate-100"
                     : "text-slate-400 hover:text-slate-200"
@@ -387,7 +574,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
               <button
                 type="button"
                 onClick={() => setViewMode("graph")}
-                className={`inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded px-2.5 font-medium transition ${
+                className={`inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded px-2 font-medium transition ${
                   viewMode === "graph"
                     ? "bg-slate-800 text-slate-100"
                     : "text-slate-400 hover:text-slate-200"
@@ -403,9 +590,22 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
           type="button"
           onClick={handleOpenFolder}
           disabled={loading}
-          className="inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-slate-700 bg-slate-900 px-2.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
+          title="Open another project folder"
+          className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-700 bg-slate-900 px-2.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
         >
-          {loading ? "Opening…" : "Open Project"}
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.5}
+            className="h-3.5 w-3.5 text-slate-400"
+          >
+            <path
+              strokeLinejoin="round"
+              d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.4h5.3A1.2 1.2 0 0 1 14 5.6v6.2a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z"
+            />
+          </svg>
+          {loading ? "Opening…" : "Open"}
         </button>
       </div>
       <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} />

@@ -1,5 +1,18 @@
 @import "tailwindcss";
 
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled {
+    cursor: not-allowed;
+  }
+}
+
 html,
 body,
 #root {
@@ -15,4 +28,106 @@ body,
 
 .react-flow__edgelabel-renderer {
   z-index: 30 !important;
+}
+
+/* Override @xyflow/react cursor defaults accurately per canvas action */
+#root .react-flow__pane,
+#root .react-flow__pane.selection {
+  cursor: default;
+}
+
+#root .react-flow__pane.draggable {
+  cursor: grab;
+}
+
+#root .react-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+#root .bloxd-shift-held .react-flow__pane,
+#root .bloxd-shift-held .react-flow__pane.selection {
+  cursor: crosshair;
+}
+
+#root .react-flow__node.selectable {
+  cursor: grab;
+}
+
+#root .react-flow__node.draggable {
+  cursor: grab;
+}
+
+#root .react-flow__node.draggable.dragging {
+  cursor: grabbing;
+}
+
+#root .react-flow__handle,
+#root .react-flow__handle.connectionindicator {
+  cursor: crosshair !important;
+}
+
+#root .react-flow__edge,
+#root .react-flow__edge.selectable,
+#root .react-flow__edge-interaction {
+  cursor: pointer;
+}
+
+#root .react-flow__edgeupdater {
+  cursor: move;
+}
+
+#root .react-flow__resize-control.left,
+#root .react-flow__resize-control.right {
+  cursor: ew-resize !important;
+}
+
+#root .react-flow__resize-control.top,
+#root .react-flow__resize-control.bottom {
+  cursor: ns-resize !important;
+}
+
+#root .react-flow__resize-control.top.left,
+#root .react-flow__resize-control.bottom.right {
+  cursor: nwse-resize !important;
+}
+
+#root .react-flow__resize-control.top.right,
+#root .react-flow__resize-control.bottom.left {
+  cursor: nesw-resize !important;
+}
+
+/* Lock active pointer cursor viewport-wide while dragging/resizing/connecting/panning */
+body[data-bloxd-cursor="grabbing"],
+body[data-bloxd-cursor="grabbing"] * {
+  cursor: grabbing !important;
+}
+
+body[data-bloxd-cursor="crosshair"],
+body[data-bloxd-cursor="crosshair"] * {
+  cursor: crosshair !important;
+}
+
+body[data-bloxd-cursor="ew-resize"],
+body[data-bloxd-cursor="ew-resize"] * {
+  cursor: ew-resize !important;
+}
+
+body[data-bloxd-cursor="ns-resize"],
+body[data-bloxd-cursor="ns-resize"] * {
+  cursor: ns-resize !important;
+}
+
+body[data-bloxd-cursor="nwse-resize"],
+body[data-bloxd-cursor="nwse-resize"] * {
+  cursor: nwse-resize !important;
+}
+
+body[data-bloxd-cursor="nesw-resize"],
+body[data-bloxd-cursor="nesw-resize"] * {
+  cursor: nesw-resize !important;
+}
+
+body[data-bloxd-cursor="move"],
+body[data-bloxd-cursor="move"] * {
+  cursor: move !important;
 }

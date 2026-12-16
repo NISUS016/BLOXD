@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   applyNodeChanges,
   Background,
@@ -21,8 +21,10 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
-import { BloxdNode as BloxdNodeModel } from "../bindings";
+import { BloxdNode as BloxdNodeModel, EdgeKind, Status } from "../bindings";
 import { ActivityFeed, isFocusRecent } from "../components/ActivityFeed";
+import { RadialIcons } from "../components/RadialIcons";
+import { RadialMenu, RadialMenuItem } from "../components/RadialMenu";
 import { useProjectStore, WireStyle } from "../store/useProjectStore";
 import { BloxdEdge } from "./BloxdEdge";
 import {
@@ -56,45 +58,320 @@ function topologicalSortNodes(nodes: BloxdNodeModel[]): BloxdNodeModel[] {
   return [...nodes].sort((a, b) => getDepth(a.id) - getDepth(b.id));
 }
 
-function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
+type RadialContextState =
+  | { kind: "pane"; x: number; y: number; flowPos: { x: number; y: number } }
+  | { kind: "node"; x: number; y: number; nodeId: string }
+  | { kind: "selection"; x: number; y: number; nodeIds: string[] }
+  | { kind: "edge"; x: number; y: number; edgeId: string };
+
+interface EdgeLabelEditState {
+  edgeId: string;
+  x: number;
+  y: number;
+  value: string;
+}
+
+const STATUS_CYCLE: Status[] = ["planned", "in_progress", "blocked", "done"];
+const EDGE_KIND_CYCLE: EdgeKind[] = ["dependency", "data_flow", "sequence", "triggers"];
+const STICKY_COLOR_CYCLE = ["amber", "sky", "emerald", "rose", "violet"];
+
+type BloxdCursorMode =
+  | "grabbing"
+  | "crosshair"
+  | "ew-resize"
+  | "ns-resize"
+  | "nwse-resize"
+  | "nesw-resize"
+  | "move"
+  | null;
+
+function setActiveBodyCursor(cursor: BloxdCursorMode) {
+  if (typeof document === "undefined") return;
+  if (cursor) {
+    document.body.dataset.bloxdCursor = cursor;
+  } else {
+    delete document.body.dataset.bloxdCursor;
+  }
+}
+
+function PlacementOverlay({
+  containerRef,
+}: {
+  containerRef: RefObject<HTMLDivElement | null>;
+}) {
+  const {
+    placementMode,
+    placementCursor,
+    snapToGrid,
+    viewMode,
+    currentParentId,
+    addNode,
+    addStickyNode,
+    cancelPlacement,
+    setInlineEditNodeId,
+  } = useProjectStore();
+  const { screenToFlowPosition, flowToScreenPosition, getZoom } = useReactFlow();
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(
+    placementCursor
+  );
+
+  useEffect(() => {
+    setCursor(placementCursor);
+  }, [placementCursor, placementMode]);
+
+  useEffect(() => {
+    if (!placementMode) return;
+    const onMove = (e: MouseEvent) => {
+      setCursor({ x: e.clientX, y: e.clientY });
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelPlacement();
+      }
+    };
+    window.addEventListener("mousemove", onMove, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousemove", onMove, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [placementMode, cancelPlacement]);
+
+  if (!placementMode) return null;
+
+  const width = placementMode === "sticky" ? 240 : 260;
+  const height = placementMode === "sticky" ? 168 : 136;
+
+  const computeSnappedPos = (clientX: number, clientY: number) => {
+    const flowPt = screenToFlowPosition({ x: clientX, y: clientY });
+    const rawX = flowPt.x - width / 2;
+    const rawY = flowPt.y - height / 2;
+    return snapToGrid
+      ? { x: Math.round(rawX / 20) * 20, y: Math.round(rawY / 20) * 20 }
+      : { x: Math.round(rawX), y: Math.round(rawY) };
+  };
+
+  let ghost: { left: number; top: number; zoom: number; fx: number; fy: number } | null =
+    null;
+  if (cursor && containerRef.current) {
+    const rect = containerRef.current.getBoundingClientRect();
+    if (cursor.y >= rect.top - 12 && cursor.x >= rect.left - 12) {
+      const { x: fx, y: fy } = computeSnappedPos(cursor.x, cursor.y);
+      const screenOrigin = flowToScreenPosition({ x: fx, y: fy });
+      const zoom = getZoom() || 1;
+      ghost = {
+        left: screenOrigin.x - rect.left,
+        top: screenOrigin.y - rect.top,
+        zoom,
+        fx,
+        fy,
+      };
+    }
+  }
+
+  return (
+    <div
+      className="absolute inset-0 z-40 cursor-crosshair overflow-hidden"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelPlacement();
+      }}
+      onMouseDown={(e) => {
+        if (e.button === 2) {
+          e.preventDefault();
+          cancelPlacement();
+          return;
+        }
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const pos = computeSnappedPos(e.clientX, e.clientY);
+        if (placementMode === "sticky") {
+          const created = addStickyNode(pos);
+          cancelPlacement();
+          if (created) setInlineEditNodeId(created.id);
+        } else {
+          const created = addNode({
+            title: "New Module",
+            kind: "module",
+            parentId: viewMode === "nested" ? currentParentId : null,
+            pos,
+          });
+          cancelPlacement();
+          if (created) setInlineEditNodeId(created.id);
+        }
+      }}
+    >
+      <div className="pointer-events-none absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-2 rounded-full border border-blue-500/45 bg-slate-900/90 px-3.5 py-1 text-[11px] font-medium text-slate-200 shadow-xl backdrop-blur-md">
+        <span
+          className={`h-2 w-2 rounded-full ${
+            placementMode === "sticky" ? "bg-amber-400" : "bg-blue-400"
+          }`}
+        />
+        <span>
+          Click canvas to place{" "}
+          {placementMode === "sticky" ? "Sticky Note" : "Node"} & edit inline
+        </span>
+        <span className="text-slate-500">· Right-click / Esc to cancel</span>
+      </div>
+
+      {ghost && (
+        <div
+          style={{
+            left: ghost.left,
+            top: ghost.top,
+            width: width * ghost.zoom,
+            height: height * ghost.zoom,
+          }}
+          className="pointer-events-none absolute"
+        >
+          <div
+            style={{
+              width,
+              height,
+              transform: `scale(${ghost.zoom})`,
+              transformOrigin: "top left",
+            }}
+            className={`flex flex-col justify-between rounded-xl border-2 border-dashed p-3 shadow-2xl backdrop-blur-sm ${
+              placementMode === "sticky"
+                ? "border-amber-400/80 bg-amber-950/70 text-amber-100"
+                : "border-blue-400/85 bg-slate-900/80 text-slate-100"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
+                  placementMode === "sticky"
+                    ? "bg-amber-500/20 text-amber-200"
+                    : "bg-blue-500/20 text-blue-200"
+                }`}
+              >
+                {placementMode === "sticky" ? "sticky" : "module"}
+              </span>
+              <span className="font-mono text-[10px] text-slate-400">
+                {ghost.fx}, {ghost.fy}
+              </span>
+            </div>
+            <div className="text-xs font-semibold opacity-90">
+              {placementMode === "sticky"
+                ? "Click to drop sticky & type…"
+                : "Click to place node & edit…"}
+            </div>
+            <div className="h-2 w-3/4 rounded bg-white/10" />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CanvasInner() {
   const {
     graph,
     layout,
     checklists,
     drift,
     agentState,
+    undoStack,
     selectedNodeIds,
     currentParentId,
     viewMode,
     wireStyle,
+    layoutDirection,
     snapToGrid,
     setCurrentParentId,
+    setViewMode,
     setWireStyle,
     toggleSnapToGrid,
+    autoLayoutCurrentLayer,
+    ascendLayer,
+    undo,
     jumpToNode,
     setSelection,
     openInspector,
+    copyNodeContext,
     copySelectedContext,
     enqueueNodesTask,
     runNodesInCli,
+    startPlacement,
+    crystallizeMoodboard,
     addImageNode,
+    updateNode,
+    duplicateNode,
+    deleteNode,
+    deleteNodes,
     addEdge,
+    updateEdge,
+    deleteEdge,
+    updateEdgeLabelOffset,
     acceptNodeProposal,
     rejectNodeProposal,
+    acceptEdgeProposal,
+    rejectEdgeProposal,
     acceptAllProposals,
     rejectAllProposals,
     updateNodeLayout,
     updateViewport,
     ensureLayerLayout,
     ensureUnifiedMissingNodes,
+    showToast,
   } = useProjectStore();
 
   const { setViewport, fitView, setCenter, screenToFlowPosition } = useReactFlow();
   const [rfNodes, setRfNodes] = useState<Node[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [radialMenu, setRadialMenu] = useState<RadialContextState | null>(null);
+  const [edgeLabelEdit, setEdgeLabelEdit] = useState<EdgeLabelEditState | null>(null);
+  const [shiftHeld, setShiftHeld] = useState(false);
   const [presenceTick, setPresenceTick] = useState(0);
   const lastRestoredLayerRef = useRef<string | null>(null);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
+  const leftPanePressRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const rightPressRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const middlePressRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+
+  useEffect(() => {
+    const clearGestures = () => {
+      leftPanePressRef.current = null;
+      middlePressRef.current = null;
+      setActiveBodyCursor(null);
+    };
+    const clearRight = () => {
+      // Clear cursor lock right away; keep rightPressRef.moved readable until after contextmenu tick
+      setActiveBodyCursor(null);
+      setTimeout(() => {
+        rightPressRef.current = null;
+      }, 0);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Shift") setShiftHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "Shift") setShiftHeld(false);
+    };
+    const onBlur = () => {
+      setShiftHeld(false);
+      clearGestures();
+      rightPressRef.current = null;
+    };
+
+    window.addEventListener("mouseup", clearGestures, true);
+    window.addEventListener("pointerup", clearRight, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("mouseup", clearGestures, true);
+      window.removeEventListener("pointerup", clearRight, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+      setActiveBodyCursor(null);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => setPresenceTick((t) => t + 1), 30_000);
@@ -197,8 +474,11 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
   );
 
   // Ensure any newly opened layer with no saved layout.json positions gets ELK auto-layout
+  const layoutNodesMap = layout?.nodes;
+  const layoutUnifiedNodesMap = layout?.unified_nodes;
+
   useEffect(() => {
-    if (!graph || !layout) return;
+    if (!graph || !layoutNodesMap) return;
     if (viewMode === "nested") {
       ensureLayerLayout(currentParentId);
     } else {
@@ -210,7 +490,7 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
         ensureLayerLayout(key);
       }
     }
-  }, [graph, layout, currentParentId, viewMode, ensureLayerLayout]);
+  }, [graph, layoutNodesMap, currentParentId, viewMode, ensureLayerLayout]);
 
   // Child counts per node for progress badges
   const childStats = useMemo(() => {
@@ -227,12 +507,27 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
     return stats;
   }, [graph]);
 
-  // Build React Flow nodes whenever graph, layout, viewMode, or currentParentId changes
+  // Build React Flow nodes whenever graph, node rects, viewMode, or currentParentId change
+  // (intentionally omits layout.viewports so panning/zooming never resets node selection)
   useEffect(() => {
-    if (!graph || !layout) {
+    if (!graph || !layoutNodesMap) {
       setRfNodes([]);
       return;
     }
+
+    const applyWithPreservedSelection = (nextNodes: Node[]) => {
+      setRfNodes((prev) => {
+        const selectedSet = new Set(
+          prev.filter((p) => p.selected).map((p) => p.id)
+        );
+        for (const sid of useProjectStore.getState().selectedNodeIds) {
+          selectedSet.add(sid);
+        }
+        return nextNodes.map((n) =>
+          selectedSet.has(n.id) ? { ...n, selected: true } : n
+        );
+      });
+    };
 
     if (viewMode === "nested") {
       const visible = graph.nodes.filter(
@@ -242,7 +537,7 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
       const byId = new Map(graph.nodes.map((n) => [n.id, n]));
 
       const nextNodes: Node[] = visible.map((n, index) => {
-        const saved = layout.nodes[n.id];
+        const saved = layoutNodesMap[n.id];
         const stats = childStats.get(n.id) ?? { total: 0, done: 0 };
 
         const externalIn: ExternalEdgeRef[] = [];
@@ -326,15 +621,15 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
           } satisfies BloxdFlowNodeData,
         };
       });
-      setRfNodes(nextNodes);
+      applyWithPreservedSelection(nextNodes);
     } else {
       const ordered = topologicalSortNodes(graph.nodes);
       const hasChildren = new Set(
         graph.nodes.map((n) => n.parent_id).filter(Boolean) as string[]
       );
-      const effectiveUnifiedNodes: Record<string, typeof layout.nodes[string]> = {
-        ...layout.nodes,
-        ...(layout.unified_nodes ?? {}),
+      const effectiveUnifiedNodes: Record<string, typeof layoutNodesMap[string]> = {
+        ...layoutNodesMap,
+        ...(layoutUnifiedNodesMap ?? {}),
       };
       const containerSizes = computeUnifiedContainerSizes(
         graph.nodes,
@@ -402,9 +697,9 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
           } satisfies BloxdFlowNodeData,
         };
       });
-      setRfNodes(nextNodes);
+      applyWithPreservedSelection(nextNodes);
     }
-  }, [graph, layout, checklists, drift, activeAgentFocus, currentParentId, viewMode, childStats, handleOpenLayer, jumpToNode, updateNodeLayout, acceptNodeProposal, rejectNodeProposal]);
+  }, [graph, layoutNodesMap, layoutUnifiedNodesMap, checklists, drift, activeAgentFocus, currentParentId, viewMode, childStats, handleOpenLayer, jumpToNode, updateNodeLayout, acceptNodeProposal, rejectNodeProposal]);
 
   // Restore saved viewport when switching layers or projects
   useEffect(() => {
@@ -426,8 +721,8 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
   // otherwise place newly added/proposed nodes incrementally without disturbing manual tweaks.
   const lastUnifiedLayoutProjectRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!graph || !layout || viewMode !== "unified") return;
-    const unifiedNodes = layout.unified_nodes ?? {};
+    if (!graph || !layoutNodesMap || viewMode !== "unified") return;
+    const unifiedNodes = layoutUnifiedNodesMap ?? {};
     const unifiedCount = Object.keys(unifiedNodes).length;
     const hasAllNodes = graph.nodes.every((n) => Boolean(unifiedNodes[n.id]));
     if (hasAllNodes) return;
@@ -441,7 +736,7 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
     if (lastUnifiedLayoutProjectRef.current === key) return;
     lastUnifiedLayoutProjectRef.current = key;
     useProjectStore.getState().autoLayoutCurrentLayer();
-  }, [graph, layout, viewMode, ensureUnifiedMissingNodes]);
+  }, [graph, layoutNodesMap, layoutUnifiedNodesMap, viewMode, ensureUnifiedMissingNodes]);
 
   const rfEdges: Edge[] = useMemo(() => {
     if (!graph) return [];
@@ -1090,6 +1385,623 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
     [setSelection]
   );
 
+  const handleClipboardPasteFromMenu = useCallback(
+    async (clientPos: { x: number; y: number }) => {
+      try {
+        if (!navigator.clipboard?.read) {
+          showToast("Press Ctrl+V on canvas to paste an image", "info");
+          return;
+        }
+        const clipItems = await navigator.clipboard.read();
+        for (const clip of clipItems) {
+          const imgType = clip.types.find((t) => t.startsWith("image/"));
+          if (imgType) {
+            const blob = await clip.getType(imgType);
+            const ext = imgType.split("/")[1] || "png";
+            const file = new File([blob], `clipboard.${ext}`, { type: imgType });
+            await handleImageFile(file, clientPos);
+            return;
+          }
+        }
+        showToast("No image found in clipboard", "info");
+      } catch {
+        showToast("Use Ctrl+V to paste a copied image", "info");
+      }
+    },
+    [handleImageFile, showToast]
+  );
+
+  const shouldOpenContextMenu = useCallback((target: EventTarget | null) => {
+    const el = target as HTMLElement | null;
+    if (
+      el &&
+      (el.tagName === "INPUT" ||
+        el.tagName === "TEXTAREA" ||
+        el.tagName === "SELECT" ||
+        el.isContentEditable)
+    ) {
+      return false;
+    }
+    return !rightPressRef.current?.moved;
+  }, []);
+
+  const onPaneContextMenu = useCallback(
+    (e: MouseEvent | React.MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (rightPressRef.current?.moved) return;
+      const raw = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      const flowPos = snapToGrid
+        ? { x: Math.round(raw.x / 20) * 20, y: Math.round(raw.y / 20) * 20 }
+        : { x: Math.round(raw.x), y: Math.round(raw.y) };
+      setEdgeLabelEdit(null);
+      setRadialMenu({ kind: "pane", x: e.clientX, y: e.clientY, flowPos });
+    },
+    [screenToFlowPosition, snapToGrid]
+  );
+
+  const onNodeContextMenu = useCallback(
+    (e: React.MouseEvent, node: Node) => {
+      if (!shouldOpenContextMenu(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setEdgeLabelEdit(null);
+      if (selectedNodeIds.length >= 2 && selectedNodeIds.includes(node.id)) {
+        setRadialMenu({
+          kind: "selection",
+          x: e.clientX,
+          y: e.clientY,
+          nodeIds: selectedNodeIds,
+        });
+        return;
+      }
+      setSelection(node.id, null, [node.id]);
+      setRadialMenu({ kind: "node", x: e.clientX, y: e.clientY, nodeId: node.id });
+    },
+    [selectedNodeIds, setSelection, shouldOpenContextMenu]
+  );
+
+  const onSelectionContextMenu = useCallback(
+    (e: React.MouseEvent, nodes: Node[]) => {
+      if (!shouldOpenContextMenu(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const ids = nodes.map((n) => n.id);
+      if (ids.length < 2) return;
+      setEdgeLabelEdit(null);
+      setRadialMenu({ kind: "selection", x: e.clientX, y: e.clientY, nodeIds: ids });
+    },
+    [shouldOpenContextMenu]
+  );
+
+  const onEdgeContextMenu = useCallback(
+    (e: React.MouseEvent, edge: Edge) => {
+      if (!shouldOpenContextMenu(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSelection(null, edge.id, []);
+      setEdgeLabelEdit(null);
+      setRadialMenu({ kind: "edge", x: e.clientX, y: e.clientY, edgeId: edge.id });
+    },
+    [setSelection, shouldOpenContextMenu]
+  );
+
+  const radialDescriptor = useMemo<{
+    title: string;
+    subtitle?: string;
+    items: RadialMenuItem[];
+  } | null>(() => {
+    if (!radialMenu || !graph) return null;
+
+    if (radialMenu.kind === "pane") {
+      const items: RadialMenuItem[] = [
+        {
+          id: "add-node",
+          label: "+ Node",
+          icon: RadialIcons.plus,
+          tone: "primary",
+          onSelect: (pos) =>
+            startPlacement("node", pos ?? { x: radialMenu.x, y: radialMenu.y }),
+        },
+        {
+          id: "add-sticky",
+          label: "+ Sticky",
+          icon: RadialIcons.sticky,
+          tone: "warning",
+          onSelect: (pos) =>
+            startPlacement("sticky", pos ?? { x: radialMenu.x, y: radialMenu.y }),
+        },
+        {
+          id: "auto-layout",
+          label: "Auto Layout",
+          sublabel: layoutDirection,
+          icon: RadialIcons.layout,
+          onSelect: () => void autoLayoutCurrentLayer(layoutDirection),
+        },
+        {
+          id: "fit-view",
+          label: "Fit View",
+          icon: RadialIcons.fit,
+          onSelect: () => void fitView({ padding: 0.2, duration: 250 }),
+        },
+        {
+          id: "toggle-snap",
+          label: "Snap",
+          sublabel: snapToGrid ? "ON" : "OFF",
+          icon: RadialIcons.grid,
+          tone: snapToGrid ? "primary" : "default",
+          onSelect: () => toggleSnapToGrid(),
+        },
+        {
+          id: "paste-image",
+          label: "Paste Img",
+          icon: RadialIcons.image,
+          onSelect: () =>
+            void handleClipboardPasteFromMenu({ x: radialMenu.x, y: radialMenu.y }),
+        },
+      ];
+
+      if (viewMode === "nested" && currentParentId) {
+        items.push({
+          id: "ascend",
+          label: "Ascend",
+          icon: RadialIcons.arrowUp,
+          onSelect: () => ascendLayer(),
+        });
+      } else {
+        items.push({
+          id: "toggle-view",
+          label: viewMode === "nested" ? "Unified" : "Nested",
+          icon: RadialIcons.layer,
+          onSelect: () => setViewMode(viewMode === "nested" ? "unified" : "nested"),
+        });
+      }
+
+      if (undoStack.length > 0) {
+        items.push({
+          id: "undo",
+          label: "Undo",
+          icon: RadialIcons.undo,
+          onSelect: () => undo(),
+        });
+      }
+
+      return {
+        title: "Canvas",
+        subtitle: `${radialMenu.flowPos.x}, ${radialMenu.flowPos.y}`,
+        items,
+      };
+    }
+
+    if (radialMenu.kind === "selection") {
+      const ids = radialMenu.nodeIds;
+      const hasMood = graph.nodes.some(
+        (n) => ids.includes(n.id) && (n.kind === "sticky" || n.kind === "image")
+      );
+      const items: RadialMenuItem[] = [
+        {
+          id: "copy-slice",
+          label: "Copy Slice",
+          icon: RadialIcons.copy,
+          tone: "primary",
+          onSelect: () => void copySelectedContext(),
+        },
+        {
+          id: "queue-slice",
+          label: "Queue Slice",
+          icon: RadialIcons.queue,
+          onSelect: () =>
+            void enqueueNodesTask(
+              ids,
+              `Implement feature slice (${ids.join(", ")})`
+            ),
+        },
+        {
+          id: "run-cli",
+          label: "Run CLI",
+          icon: RadialIcons.terminal,
+          tone: "success",
+          onSelect: () => void runNodesInCli(ids),
+        },
+        hasMood
+          ? {
+              id: "crystallize",
+              label: "Crystallize",
+              icon: RadialIcons.sparkle,
+              tone: "accent",
+              onSelect: () => void crystallizeMoodboard("copy"),
+            }
+          : {
+              id: "auto-layout",
+              label: "Auto Layout",
+              icon: RadialIcons.layout,
+              onSelect: () => void autoLayoutCurrentLayer(layoutDirection),
+            },
+        {
+          id: "clear-sel",
+          label: "Deselect",
+          icon: RadialIcons.close,
+          onSelect: () => setSelection(null, null, []),
+        },
+        {
+          id: "delete-sel",
+          label: `Delete (${ids.length})`,
+          icon: RadialIcons.trash,
+          tone: "danger",
+          onSelect: () => deleteNodes(ids),
+        },
+      ];
+      return {
+        title: "Selection",
+        subtitle: `${ids.length} nodes`,
+        items,
+      };
+    }
+
+    if (radialMenu.kind === "node") {
+      const n = graph.nodes.find((item) => item.id === radialMenu.nodeId);
+      if (!n) return null;
+
+      if (n.proposed) {
+        return {
+          title: "Proposed",
+          subtitle: n.title,
+          items: [
+            {
+              id: "accept",
+              label: "Accept",
+              icon: RadialIcons.check,
+              tone: "success",
+              onSelect: () => acceptNodeProposal(n.id),
+            },
+            {
+              id: "inspect",
+              label: "Inspect",
+              icon: RadialIcons.inspect,
+              tone: "primary",
+              onSelect: () => openInspector(n.id),
+            },
+            {
+              id: "copy-ctx",
+              label: "Copy Ctx",
+              icon: RadialIcons.copy,
+              onSelect: () => void copyNodeContext(n.id),
+            },
+            {
+              id: "queue",
+              label: "Queue",
+              icon: RadialIcons.queue,
+              onSelect: () =>
+                void enqueueNodesTask([n.id], `Review & implement "${n.title}" (${n.id})`),
+            },
+            {
+              id: "run-cli",
+              label: "Run CLI",
+              icon: RadialIcons.terminal,
+              onSelect: () => void runNodesInCli([n.id]),
+            },
+            {
+              id: "reject",
+              label: "Reject",
+              icon: RadialIcons.close,
+              tone: "danger",
+              onSelect: () => rejectNodeProposal(n.id),
+            },
+          ],
+        };
+      }
+
+      if (n.kind === "sticky" || n.kind === "image") {
+        const curColor = n.sticky_color ?? "amber";
+        const nextColor =
+          STICKY_COLOR_CYCLE[
+            (STICKY_COLOR_CYCLE.indexOf(curColor) + 1) % STICKY_COLOR_CYCLE.length
+          ];
+        return {
+          title: n.kind,
+          subtitle: n.title,
+          items: [
+            {
+              id: "inspect",
+              label: "Inspect",
+              icon: RadialIcons.inspect,
+              tone: "primary",
+              onSelect: () => openInspector(n.id),
+            },
+            n.kind === "sticky"
+              ? {
+                  id: "cycle-color",
+                  label: "Color",
+                  sublabel: nextColor,
+                  icon: RadialIcons.sparkle,
+                  tone: "warning",
+                  onSelect: () => updateNode(n.id, { sticky_color: nextColor }),
+                }
+              : {
+                  id: "copy-ctx",
+                  label: "Copy Ctx",
+                  icon: RadialIcons.copy,
+                  onSelect: () => void copyNodeContext(n.id),
+                },
+            {
+              id: "crystallize",
+              label: "Crystallize",
+              icon: RadialIcons.sparkle,
+              tone: "accent",
+              onSelect: () => void crystallizeMoodboard("copy"),
+            },
+            {
+              id: "queue",
+              label: "Queue",
+              icon: RadialIcons.queue,
+              onSelect: () =>
+                void enqueueNodesTask([n.id], `Crystallize/implement "${n.title}" (${n.id})`),
+            },
+            {
+              id: "duplicate",
+              label: "Duplicate",
+              icon: RadialIcons.duplicate,
+              onSelect: () => duplicateNode(n.id),
+            },
+            {
+              id: "delete",
+              label: "Delete",
+              icon: RadialIcons.trash,
+              tone: "danger",
+              onSelect: () => deleteNode(n.id),
+            },
+          ],
+        };
+      }
+
+      const nextStatus =
+        STATUS_CYCLE[(STATUS_CYCLE.indexOf(n.status) + 1) % STATUS_CYCLE.length];
+      const hasKids = (childStats.get(n.id)?.total ?? 0) > 0;
+      return {
+        title: n.kind.replace("_", " "),
+        subtitle: n.title,
+        items: [
+          {
+            id: "inspect",
+            label: "Inspect",
+            icon: RadialIcons.inspect,
+            tone: "primary",
+            onSelect: () => openInspector(n.id),
+          },
+          {
+            id: "cycle-status",
+            label: "Status",
+            sublabel: nextStatus.replace("_", " "),
+            icon: RadialIcons.status,
+            onSelect: () => updateNode(n.id, { status: nextStatus }),
+          },
+          {
+            id: "open-layer",
+            label: hasKids ? "Open Layer" : "Enter Layer",
+            icon: RadialIcons.layer,
+            onSelect: () => {
+              if (viewMode !== "nested") {
+                setViewMode("nested");
+                setCurrentParentId(n.id);
+              } else {
+                handleOpenLayer(n.id);
+              }
+            },
+          },
+          {
+            id: "copy-ctx",
+            label: "Copy Ctx",
+            icon: RadialIcons.copy,
+            onSelect: () => void copyNodeContext(n.id),
+          },
+          {
+            id: "queue",
+            label: "Queue",
+            icon: RadialIcons.queue,
+            onSelect: () =>
+              void enqueueNodesTask([n.id], `Implement "${n.title}" (${n.id})`),
+          },
+          {
+            id: "run-cli",
+            label: "Run CLI",
+            icon: RadialIcons.terminal,
+            tone: "success",
+            onSelect: () => void runNodesInCli([n.id]),
+          },
+          {
+            id: "duplicate",
+            label: "Duplicate",
+            icon: RadialIcons.duplicate,
+            onSelect: () => duplicateNode(n.id),
+          },
+          {
+            id: "delete",
+            label: "Delete",
+            icon: RadialIcons.trash,
+            tone: "danger",
+            onSelect: () => deleteNode(n.id),
+          },
+        ],
+      };
+    }
+
+    // radialMenu.kind === "edge"
+    const eModel = graph.edges.find((item) => item.id === radialMenu.edgeId);
+    if (!eModel) {
+      if (radialMenu.edgeId.startsWith("rollup-")) {
+        const [srcId, dstId] = radialMenu.edgeId.slice("rollup-".length).split("->");
+        return {
+          title: "Roll-up",
+          subtitle: `${srcId} → ${dstId}`,
+          items: [
+            {
+              id: "to-source",
+              label: "Source",
+              icon: RadialIcons.arrowLeft,
+              onSelect: () => jumpToNode(srcId),
+            },
+            {
+              id: "to-target",
+              label: "Target",
+              icon: RadialIcons.arrowRight,
+              onSelect: () => jumpToNode(dstId),
+            },
+            {
+              id: "reset-label",
+              label: "Reset Pos",
+              icon: RadialIcons.layout,
+              onSelect: () => updateEdgeLabelOffset(radialMenu.edgeId, null),
+            },
+            {
+              id: "unified",
+              label: "Unified View",
+              icon: RadialIcons.layer,
+              tone: "primary",
+              onSelect: () => setViewMode("unified"),
+            },
+          ],
+        };
+      }
+      return null;
+    }
+
+    if (eModel.proposed) {
+      return {
+        title: "Proposed",
+        subtitle: eModel.label ?? `${eModel.source} → ${eModel.target}`,
+        items: [
+          {
+            id: "accept-edge",
+            label: "Accept",
+            icon: RadialIcons.check,
+            tone: "success",
+            onSelect: () => acceptEdgeProposal(eModel.id),
+          },
+          {
+            id: "to-source",
+            label: "Source",
+            icon: RadialIcons.arrowLeft,
+            onSelect: () => jumpToNode(eModel.source),
+          },
+          {
+            id: "to-target",
+            label: "Target",
+            icon: RadialIcons.arrowRight,
+            onSelect: () => jumpToNode(eModel.target),
+          },
+          {
+            id: "reject-edge",
+            label: "Reject",
+            icon: RadialIcons.close,
+            tone: "danger",
+            onSelect: () => rejectEdgeProposal(eModel.id),
+          },
+        ],
+      };
+    }
+
+    const nextKind =
+      EDGE_KIND_CYCLE[(EDGE_KIND_CYCLE.indexOf(eModel.kind) + 1) % EDGE_KIND_CYCLE.length];
+    return {
+      title: eModel.kind.replace("_", " "),
+      subtitle: eModel.label ?? `${eModel.source} → ${eModel.target}`,
+      items: [
+        {
+          id: "edit-label",
+          label: "Edit Label",
+          icon: RadialIcons.inspect,
+          tone: "primary",
+          onSelect: () =>
+            setEdgeLabelEdit({
+              edgeId: eModel.id,
+              x: radialMenu.x,
+              y: radialMenu.y,
+              value: eModel.label ?? "",
+            }),
+        },
+        {
+          id: "cycle-kind",
+          label: "Kind",
+          sublabel: nextKind.replace("_", " "),
+          icon: RadialIcons.status,
+          onSelect: () => updateEdge(eModel.id, { kind: nextKind }),
+        },
+        {
+          id: "reset-label",
+          label: "Reset Pos",
+          icon: RadialIcons.layout,
+          onSelect: () => updateEdgeLabelOffset(eModel.id, null),
+        },
+        {
+          id: "to-source",
+          label: "Source",
+          icon: RadialIcons.arrowLeft,
+          onSelect: () => jumpToNode(eModel.source),
+        },
+        {
+          id: "to-target",
+          label: "Target",
+          icon: RadialIcons.arrowRight,
+          onSelect: () => jumpToNode(eModel.target),
+        },
+        {
+          id: "delete-edge",
+          label: "Delete",
+          icon: RadialIcons.trash,
+          tone: "danger",
+          onSelect: () => deleteEdge(eModel.id),
+        },
+      ],
+    };
+  }, [
+    radialMenu,
+    graph,
+    layoutDirection,
+    snapToGrid,
+    viewMode,
+    currentParentId,
+    undoStack.length,
+    childStats,
+    startPlacement,
+    autoLayoutCurrentLayer,
+    fitView,
+    toggleSnapToGrid,
+    handleClipboardPasteFromMenu,
+    ascendLayer,
+    setViewMode,
+    undo,
+    copySelectedContext,
+    enqueueNodesTask,
+    runNodesInCli,
+    crystallizeMoodboard,
+    setSelection,
+    deleteNodes,
+    acceptNodeProposal,
+    openInspector,
+    copyNodeContext,
+    rejectNodeProposal,
+    updateNode,
+    duplicateNode,
+    deleteNode,
+    setCurrentParentId,
+    handleOpenLayer,
+    jumpToNode,
+    updateEdgeLabelOffset,
+    acceptEdgeProposal,
+    rejectEdgeProposal,
+    updateEdge,
+    deleteEdge,
+  ]);
+
   if (!graph) return null;
 
   const proposalCount =
@@ -1099,6 +2011,81 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
   return (
     <div
       ref={canvasContainerRef}
+      onMouseDownCapture={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (e.button === 0) {
+          const resizeCtrl = target?.closest(".react-flow__resize-control") as HTMLElement | null;
+          if (resizeCtrl) {
+            const c = getComputedStyle(resizeCtrl).cursor;
+            if (
+              c === "ew-resize" ||
+              c === "ns-resize" ||
+              c === "nwse-resize" ||
+              c === "nesw-resize"
+            ) {
+              setActiveBodyCursor(c);
+            }
+            return;
+          }
+          if (
+            target?.closest(".react-flow__pane") &&
+            !target?.closest(
+              ".react-flow__node, .react-flow__edge, .react-flow__controls, .react-flow__minimap, .react-flow__panel, .nodrag, button, input, textarea, select"
+            )
+          ) {
+            leftPanePressRef.current = { x: e.clientX, y: e.clientY, moved: false };
+          }
+        } else if (e.button === 2) {
+          rightPressRef.current = { x: e.clientX, y: e.clientY, moved: false };
+        } else if (e.button === 1) {
+          middlePressRef.current = { x: e.clientX, y: e.clientY, moved: false };
+        }
+      }}
+      onMouseMoveCapture={(e) => {
+        if (leftPanePressRef.current && !leftPanePressRef.current.moved) {
+          if (
+            Math.hypot(e.clientX - leftPanePressRef.current.x, e.clientY - leftPanePressRef.current.y) > 3
+          ) {
+            leftPanePressRef.current.moved = true;
+            setActiveBodyCursor("crosshair");
+          }
+        }
+        if (rightPressRef.current && !rightPressRef.current.moved) {
+          if (
+            Math.hypot(e.clientX - rightPressRef.current.x, e.clientY - rightPressRef.current.y) > 6
+          ) {
+            rightPressRef.current.moved = true;
+            setActiveBodyCursor("grabbing");
+          }
+        }
+        if (middlePressRef.current && !middlePressRef.current.moved) {
+          if (
+            Math.hypot(e.clientX - middlePressRef.current.x, e.clientY - middlePressRef.current.y) > 4
+          ) {
+            middlePressRef.current.moved = true;
+            setActiveBodyCursor("grabbing");
+          }
+        }
+      }}
+      onAuxClickCapture={(e) => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        if (middlePressRef.current?.moved) return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.closest("button, input, textarea, select")
+        ) {
+          return;
+        }
+        const nodeEl = target?.closest(".react-flow__node[data-id]") as HTMLElement | null;
+        const nodeId = nodeEl?.getAttribute("data-id");
+        if (!nodeId) return;
+        if (viewMode === "nested") {
+          handleOpenLayer(nodeId);
+        } else {
+          openInspector(nodeId);
+        }
+      }}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes("Files")) {
           e.preventDefault();
@@ -1114,7 +2101,9 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
           }
         }
       }}
-      className="relative h-full w-full flex-1 bg-slate-950"
+      className={`relative h-full w-full flex-1 bg-slate-950 ${
+        shiftHeld ? "bloxd-shift-held" : ""
+      }`}
     >
       {proposalCount > 0 && (
         <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-sky-400/50 bg-slate-900/95 px-3.5 py-1.5 text-xs shadow-2xl backdrop-blur-md">
@@ -1144,12 +2133,46 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
-        onNodeDragStop={onNodeDragStop}
+        onNodeDragStart={() => {
+          setRadialMenu(null);
+          setActiveBodyCursor("grabbing");
+        }}
+        onNodeDragStop={(ev, node) => {
+          setActiveBodyCursor(null);
+          onNodeDragStop(ev, node);
+        }}
         onNodeDoubleClick={(_, node) => openInspector(node.id)}
+        onPaneClick={() => {
+          setRadialMenu(null);
+          setEdgeLabelEdit(null);
+        }}
+        onPaneContextMenu={onPaneContextMenu}
+        onNodeContextMenu={onNodeContextMenu}
+        onSelectionContextMenu={onSelectionContextMenu}
+        onEdgeContextMenu={onEdgeContextMenu}
+        onConnectStart={() => setActiveBodyCursor("crosshair")}
+        onConnectEnd={() => setActiveBodyCursor(null)}
         onConnect={onConnect}
+        onSelectionStart={() => setActiveBodyCursor("crosshair")}
+        onSelectionEnd={() => setActiveBodyCursor(null)}
+        onMoveStart={() => {
+          setRadialMenu(null);
+          setEdgeLabelEdit(null);
+        }}
         onMoveEnd={onMoveEnd}
+        onDelete={({ nodes: deletedNodes, edges: deletedEdges }) => {
+          if (deletedNodes.length > 0) {
+            deleteNodes(deletedNodes.map((n) => n.id));
+          }
+          for (const e of deletedEdges) {
+            if (!e.id.startsWith("rollup-")) {
+              deleteEdge(e.id);
+            }
+          }
+        }}
         onSelectionChange={onSelectionChange}
         connectionMode={ConnectionMode.Loose}
+        panOnDrag={[1, 2]}
         selectionOnDrag
         selectionKeyCode="Shift"
         multiSelectionKeyCode="Shift"
@@ -1277,6 +2300,71 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
 
       <ActivityFeed />
 
+      <PlacementOverlay containerRef={canvasContainerRef} />
+
+      {radialMenu && radialDescriptor && (
+        <RadialMenu
+          open={Boolean(radialMenu)}
+          x={radialMenu.x}
+          y={radialMenu.y}
+          containerWidth={window.innerWidth}
+          containerHeight={window.innerHeight}
+          title={radialDescriptor.title}
+          subtitle={radialDescriptor.subtitle}
+          items={radialDescriptor.items}
+          onClose={() => setRadialMenu(null)}
+        />
+      )}
+
+      {edgeLabelEdit && (
+        <div
+          style={{
+            left: Math.min(Math.max(edgeLabelEdit.x, 140), window.innerWidth - 140),
+            top: Math.min(Math.max(edgeLabelEdit.y, 70), window.innerHeight - 70),
+          }}
+          className="fixed z-50 w-64 -translate-x-1/2 -translate-y-1/2 rounded-xl border border-blue-500/50 bg-slate-900/95 p-2.5 shadow-2xl backdrop-blur-md"
+        >
+          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Edge Label
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateEdge(edgeLabelEdit.edgeId, {
+                label: edgeLabelEdit.value.trim() || null,
+              });
+              setEdgeLabelEdit(null);
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              autoFocus
+              type="text"
+              value={edgeLabelEdit.value}
+              onChange={(e) =>
+                setEdgeLabelEdit((prev) =>
+                  prev ? { ...prev, value: e.target.value } : null
+                )
+              }
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setEdgeLabelEdit(null);
+                }
+              }}
+              placeholder="e.g. sends JWT token..."
+              className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 outline-none focus:border-blue-500"
+            />
+            <button
+              type="submit"
+              className="cursor-pointer rounded-md bg-blue-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-500"
+            >
+              Save
+            </button>
+          </form>
+        </div>
+      )}
+
       {rfNodes.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="pointer-events-auto rounded-xl border border-dashed border-slate-700 bg-slate-900/80 px-6 py-5 text-center backdrop-blur-sm">
@@ -1286,11 +2374,13 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
                 : "This layer has no nodes yet"}
             </p>
             <p className="mt-1 text-xs text-slate-400">
-              Add a node to start mapping your architecture.
+              Add a node to start mapping your architecture (or right-click anywhere).
             </p>
             <button
               type="button"
-              onClick={onRequestAddNode}
+              onClick={(e) =>
+                startPlacement("node", { x: e.clientX, y: e.clientY })
+              }
               className="mt-3 cursor-pointer rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
             >
               + Add Node
@@ -1302,14 +2392,10 @@ function CanvasInner({ onRequestAddNode }: { onRequestAddNode: () => void }) {
   );
 }
 
-export function ArchitectureCanvas({
-  onRequestAddNode,
-}: {
-  onRequestAddNode: () => void;
-}) {
+export function ArchitectureCanvas() {
   return (
     <ReactFlowProvider>
-      <CanvasInner onRequestAddNode={onRequestAddNode} />
+      <CanvasInner />
     </ReactFlowProvider>
   );
 }

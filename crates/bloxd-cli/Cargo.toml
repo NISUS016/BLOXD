@@ -7,6 +7,10 @@ edition = "2021"
 name = "bloxd"
 path = "src/main.rs"
 
+[[bin]]
+name = "bloxd-mcp"
+path = "src/mcp_shim.rs"
+
 [dependencies]
 bloxd-core = { path = "../bloxd-core" }
 chrono = "0.4"

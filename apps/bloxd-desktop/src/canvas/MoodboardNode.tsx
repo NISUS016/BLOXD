@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Handle, NodeProps, NodeResizer, Position } from "@xyflow/react";
 import { BloxdNode as BloxdNodeModel, commands } from "../bindings";
 import { useProjectStore } from "../store/useProjectStore";
@@ -58,11 +58,25 @@ export const MoodboardNode = memo(function MoodboardNode({
   const { model, activeAgent, onResizeNode } = data as MoodboardFlowNodeData;
   const updateNode = useProjectStore((s) => s.updateNode);
   const deleteNode = useProjectStore((s) => s.deleteNode);
+  const isInlineFocusTarget = useProjectStore((s) => s.inlineEditNodeId === model.id);
+  const setInlineEditNodeId = useProjectStore((s) => s.setInlineEditNodeId);
 
   const [noteDraft, setNoteDraft] = useState(model.summary);
   const [titleDraft, setTitleDraft] = useState(model.title);
   const [dataUrl, setDataUrl] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!isInlineFocusTarget) return;
+    const raf = requestAnimationFrame(() => {
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+      setInlineEditNodeId(null);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isInlineFocusTarget, setInlineEditNodeId]);
 
   useEffect(() => {
     setNoteDraft(model.summary);
@@ -174,10 +188,26 @@ export const MoodboardNode = memo(function MoodboardNode({
         </div>
 
         <input
+          ref={titleInputRef}
           type="text"
           value={titleDraft}
           onPointerDown={(e) => e.stopPropagation()}
           onChange={(e) => setTitleDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (titleDraft.trim() && titleDraft !== model.title) {
+                updateNode(model.id, { title: titleDraft.trim() });
+              }
+              if (model.kind === "sticky") {
+                noteTextareaRef.current?.focus();
+              } else {
+                e.currentTarget.blur();
+              }
+            } else if (e.key === "Escape") {
+              e.currentTarget.blur();
+            }
+          }}
           onBlur={() => {
             if (titleDraft.trim() && titleDraft !== model.title) {
               updateNode(model.id, { title: titleDraft.trim() });
@@ -188,6 +218,7 @@ export const MoodboardNode = memo(function MoodboardNode({
 
         {model.kind === "sticky" ? (
           <textarea
+            ref={noteTextareaRef}
             value={noteDraft}
             placeholder="Write rough ideas, flows, or notes…"
             onPointerDown={(e) => e.stopPropagation()}
