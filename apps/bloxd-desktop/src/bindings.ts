@@ -143,6 +143,25 @@ export interface ProjectSnapshot {
   checklists: Record<string, ChecklistProgress>;
 }
 
+export interface CliJobEvent {
+  run_id: string;
+  label: string;
+  node_ids: string[];
+  status: "running" | "done" | "error" | "cancelled";
+  elapsed_ms: number;
+  last_line?: string | null;
+  error?: string | null;
+}
+
+export interface DetectedCli {
+  id: string;
+  label: string;
+  binary: string;
+  installed: boolean;
+  path?: string | null;
+  template: string;
+}
+
 export const commands = {
   async getInitialProject(): Promise<string | null> {
     return invoke<string | null>("get_initial_project");
@@ -198,13 +217,21 @@ export const commands = {
   async dispatchCliTask(
     commandTemplate: string,
     nodeIds: string[],
-    extraPrompt: string
+    extraPrompt: string,
+    jobLabel?: string | null
   ): Promise<string> {
     return invoke<string>("dispatch_cli_task", {
       commandTemplate,
       nodeIds,
       extraPrompt,
+      jobLabel: jobLabel ?? null,
     });
+  },
+  async cancelCliTask(runId: string): Promise<void> {
+    return invoke<void>("cancel_cli_task", { runId });
+  },
+  async detectAvailableClis(): Promise<DetectedCli[]> {
+    return invoke<DetectedCli[]>("detect_available_clis");
   },
   async saveMoodboardAsset(bytes: number[], ext: string): Promise<string> {
     return invoke<string>("save_moodboard_asset_cmd", { bytes, ext });
@@ -212,7 +239,13 @@ export const commands = {
   async readMoodboardAsset(assetPath: string): Promise<string> {
     return invoke<string>("read_moodboard_asset_cmd", { assetPath });
   },
-  async exportCrystallizePrompt(parentId?: string | null): Promise<string> {
-    return invoke<string>("export_crystallize_prompt", { parentId: parentId ?? null });
+  async exportCrystallizePrompt(
+    parentId?: string | null,
+    nodeIds?: string[] | null
+  ): Promise<string> {
+    return invoke<string>("export_crystallize_prompt", {
+      parentId: parentId ?? null,
+      nodeIds: nodeIds ?? null,
+    });
   },
 };

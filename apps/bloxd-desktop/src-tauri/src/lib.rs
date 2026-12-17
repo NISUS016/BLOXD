@@ -14,20 +14,42 @@ use bloxd_core::{
     write_node_spec as core_write_node_spec, AgentState, DriftReport, Graph, Layout, NodeKind,
     ProjectSnapshot, ProjectWatcher, QueuedTask, TaskQueue, WatchKind,
 };
+use serde::Serialize;
 use specta_typescript::Typescript;
+use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, State};
 use tauri_specta::{collect_commands, Builder};
+
+#[derive(Clone, Serialize, specta::Type)]
+pub struct CliJobEvent {
+    pub run_id: String,
+    pub label: String,
+    pub node_ids: Vec<String>,
+    pub status: String,
+    pub elapsed_ms: u64,
+    pub last_line: Option<String>,
+    pub error: Option<String>,
+}
+
+pub struct CliJobControl {
+    pub pid: u32,
+    pub cancelled: Arc<AtomicBool>,
+}
 
 pub struct AppState {
     pub project_dir: Mutex<Option<PathBuf>>,
     pub initial_project: Mutex<Option<String>>,
     pub watcher: Mutex<Option<ProjectWatcher>>,
     pub last_internal_write: Arc<Mutex<Option<Instant>>>,
+    pub cli_jobs: Arc<Mutex<HashMap<String, CliJobControl>>>,
 }
 
 impl Default for AppState {
@@ -37,8 +59,46 @@ impl Default for AppState {
             initial_project: Mutex::new(None),
             watcher: Mutex::new(None),
             last_internal_write: Arc::new(Mutex::new(None)),
+            cli_jobs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
+}
+
+fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                chars.next();
+                while let Some(nc) = chars.next() {
+                    if nc.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else if !c.is_control() || c == ' ' || c == '\t' {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
+fn spawn_pipe_tail<R: std::io::Read + Send + 'static>(
+    reader: R,
+    last_line: Arc<Mutex<Option<String>>>,
+) {
+    thread::spawn(move || {
+        let buf = BufReader::new(reader);
+        for line in buf.lines().map_while(Result::ok) {
+            let cleaned = strip_ansi_codes(&line);
+            if !cleaned.is_empty() {
+                if let Ok(mut guard) = last_line.lock() {
+                    *guard = Some(cleaned);
+                }
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -283,6 +343,8 @@ fn dispatch_cli_task(
     command_template: String,
     node_ids: Vec<String>,
     extra_prompt: String,
+    job_label: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let dir = current_project_dir(&state)?;
@@ -295,11 +357,11 @@ fn dispatch_cli_task(
          - Otherwise, read `.bloxd/AGENTS.md` and update `.bloxd/graph.yaml` (using `proposed: true` on new proposals, never modifying `.bloxd/layout.json`) and `.bloxd/specs/*.md` directly, opening any `.bloxd/assets/*` image paths as needed.\n",
     );
 
-    // Write prompt to OS temp dir so we avoid Windows CLI length limits and keep .bloxd/ & Git clean
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
+    let run_id = format!("cli-{millis}");
     let prompt_path = std::env::temp_dir().join(format!("bloxd-task-{millis}.md"));
     fs::write(&prompt_path, compiled.as_bytes()).map_err(|e| e.to_string())?;
 
@@ -309,28 +371,208 @@ fn dispatch_cli_task(
         .replace("{{project_dir}}", &project_str)
         .replace("{{prompt_file}}", &prompt_str);
 
+    let trimmed_cmd = expanded.trim_start().to_ascii_lowercase();
+    let is_detached_terminal =
+        trimmed_cmd.starts_with("wt.exe") || trimmed_cmd.starts_with("wt ");
+
     #[cfg(target_os = "windows")]
-    {
+    let mut child = {
         use std::os::windows::process::CommandExt;
         let mut cmd = Command::new("cmd");
-        cmd.raw_arg(format!("/C {expanded}")).current_dir(&dir);
-        if !expanded.trim_start().to_ascii_lowercase().starts_with("cmd ") {
+        cmd.raw_arg(format!("/C {expanded}"))
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if !trimmed_cmd.starts_with("cmd ") {
             cmd.creation_flags(0x0800_0000);
         }
         cmd.spawn()
-            .map_err(|e| format!("failed to launch CLI task: {e}"))?;
-    }
+            .map_err(|e| format!("failed to launch CLI task: {e}"))?
+    };
 
     #[cfg(not(target_os = "windows"))]
-    {
-        Command::new("sh")
-            .args(["-c", &expanded])
-            .current_dir(&dir)
-            .spawn()
-            .map_err(|e| format!("failed to launch CLI task: {e}"))?;
+    let mut child = Command::new("sh")
+        .args(["-c", &expanded])
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to launch CLI task: {e}"))?;
+
+    let label = job_label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if node_ids.is_empty() {
+                "Running AI CLI task".to_string()
+            } else if node_ids.len() == 1 {
+                format!("AI working on {}", node_ids[0])
+            } else {
+                format!("AI working on {} nodes", node_ids.len())
+            }
+        });
+
+    let last_line: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    if let Some(out) = child.stdout.take() {
+        spawn_pipe_tail(out, Arc::clone(&last_line));
+    }
+    if let Some(err) = child.stderr.take() {
+        spawn_pipe_tail(err, Arc::clone(&last_line));
     }
 
-    Ok(prompt_str)
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let pid = child.id();
+    if let Ok(mut jobs) = state.cli_jobs.lock() {
+        jobs.insert(
+            run_id.clone(),
+            CliJobControl {
+                pid,
+                cancelled: Arc::clone(&cancelled),
+            },
+        );
+    }
+
+    let jobs_map = Arc::clone(&state.cli_jobs);
+    let initial_evt = CliJobEvent {
+        run_id: run_id.clone(),
+        label: label.clone(),
+        node_ids: node_ids.clone(),
+        status: "running".to_string(),
+        elapsed_ms: 0,
+        last_line: Some("Starting AI CLI…".to_string()),
+        error: None,
+    };
+    let _ = app.emit("bloxd://cli-job-updated", initial_evt);
+
+    let run_id_bg = run_id.clone();
+    thread::spawn(move || {
+        let started = Instant::now();
+        let mut last_emitted_sec = 0u64;
+        let mut last_emitted_line: Option<String> = None;
+
+        loop {
+            match child.try_wait() {
+                Ok(Some(exit_status)) => {
+                    if let Ok(mut jobs) = jobs_map.lock() {
+                        jobs.remove(&run_id_bg);
+                    }
+                    if !is_detached_terminal {
+                        let _ = fs::remove_file(&prompt_path);
+                    }
+                    let was_cancelled = cancelled.load(Ordering::Relaxed);
+                    let final_line = last_line.lock().ok().and_then(|g| g.clone());
+                    let status_str = if was_cancelled {
+                        "cancelled"
+                    } else if exit_status.success() {
+                        "done"
+                    } else {
+                        "error"
+                    };
+                    let err_msg = if status_str == "error" {
+                        Some(
+                            final_line
+                                .clone()
+                                .unwrap_or_else(|| format!("CLI exited with {exit_status}")),
+                        )
+                    } else {
+                        None
+                    };
+                    let _ = app.emit(
+                        "bloxd://cli-job-updated",
+                        CliJobEvent {
+                            run_id: run_id_bg,
+                            label,
+                            node_ids,
+                            status: status_str.to_string(),
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                            last_line: final_line,
+                            error: err_msg,
+                        },
+                    );
+                    break;
+                }
+                Ok(None) => {
+                    let cur_sec = started.elapsed().as_secs();
+                    let cur_line = last_line.lock().ok().and_then(|g| g.clone());
+                    if cur_sec > last_emitted_sec || cur_line != last_emitted_line {
+                        last_emitted_sec = cur_sec;
+                        last_emitted_line = cur_line.clone();
+                        let _ = app.emit(
+                            "bloxd://cli-job-updated",
+                            CliJobEvent {
+                                run_id: run_id_bg.clone(),
+                                label: label.clone(),
+                                node_ids: node_ids.clone(),
+                                status: "running".to_string(),
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                last_line: cur_line,
+                                error: None,
+                            },
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+                Err(e) => {
+                    if let Ok(mut jobs) = jobs_map.lock() {
+                        jobs.remove(&run_id_bg);
+                    }
+                    if !is_detached_terminal {
+                        let _ = fs::remove_file(&prompt_path);
+                    }
+                    let _ = app.emit(
+                        "bloxd://cli-job-updated",
+                        CliJobEvent {
+                            run_id: run_id_bg,
+                            label,
+                            node_ids,
+                            status: "error".to_string(),
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                            last_line: None,
+                            error: Some(e.to_string()),
+                        },
+                    );
+                    break;
+                }
+            }
+        }
+    });
+
+    Ok(run_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn cancel_cli_task(run_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let pid_opt = {
+        let jobs = state
+            .cli_jobs
+            .lock()
+            .map_err(|_| "failed to lock CLI jobs".to_string())?;
+        jobs.get(&run_id).map(|ctrl| {
+            ctrl.cancelled.store(true, Ordering::Relaxed);
+            ctrl.pid
+        })
+    };
+
+    if let Some(pid) = pid_opt {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -354,31 +596,188 @@ fn read_moodboard_asset_cmd(
     read_moodboard_asset_data_url(&dir, &asset_path).map_err(|e| e.to_string())
 }
 
+#[derive(Clone, Serialize, specta::Type)]
+pub struct DetectedCli {
+    pub id: String,
+    pub label: String,
+    pub binary: String,
+    pub installed: bool,
+    pub path: Option<String>,
+    pub template: String,
+}
+
+fn find_binary_on_path(binary: &str) -> Option<String> {
+    let candidate = std::path::Path::new(binary);
+    if candidate.components().count() > 1 && candidate.is_file() {
+        return Some(candidate.to_string_lossy().to_string());
+    }
+
+    let path_var = std::env::var_os("PATH")?;
+    #[cfg(target_os = "windows")]
+    let exts: Vec<String> = {
+        let allowed = [".com", ".exe", ".bat", ".cmd"];
+        let raw = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+        let parsed: Vec<String> = raw
+            .split(';')
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| allowed.contains(&e.as_str()))
+            .collect();
+        if parsed.is_empty() {
+            vec![".exe".to_string(), ".cmd".to_string(), ".bat".to_string()]
+        } else {
+            parsed
+        }
+    };
+
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if std::path::Path::new(binary).extension().is_some() {
+                let p = dir.join(binary);
+                if p.is_file() {
+                    return Some(p.to_string_lossy().to_string());
+                }
+            } else {
+                for ext in &exts {
+                    let p = dir.join(format!("{binary}{ext}"));
+                    if p.is_file() {
+                        return Some(p.to_string_lossy().to_string());
+                    }
+                }
+                let p = dir.join(binary);
+                if p.is_file() {
+                    return Some(p.to_string_lossy().to_string());
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let p = dir.join(binary);
+            if p.is_file() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+#[specta::specta]
+fn detect_available_clis() -> Vec<DetectedCli> {
+    let presets = [
+        (
+            "opencode",
+            "OpenCode",
+            "opencode",
+            r#"opencode run --auto -f "{{prompt_file}}" "Follow the instructions in the attached prompt file.""#,
+        ),
+        (
+            "agy-headless",
+            "Antigravity CLI",
+            "agy",
+            r#"agy --mode=auto -p="Read {{prompt_file}} and execute it""#,
+        ),
+        (
+            "agy-terminal",
+            "Antigravity (Terminal)",
+            "agy",
+            r#"wt.exe -d "{{project_dir}}" cmd /k agy --mode=auto -i="Read {{prompt_file}} and execute it""#,
+        ),
+        (
+            "claude",
+            "Claude Code",
+            "claude",
+            r#"claude -p "Read {{prompt_file}} and execute it""#,
+        ),
+        (
+            "codex",
+            "Codex CLI",
+            "codex",
+            r#"codex exec "Read {{prompt_file}} and execute it""#,
+        ),
+        (
+            "gemini",
+            "Gemini CLI",
+            "gemini",
+            r#"gemini -p "Read {{prompt_file}} and execute it""#,
+        ),
+        (
+            "aider",
+            "Aider",
+            "aider",
+            r#"wt.exe -d "{{project_dir}}" cmd /k aider --message-file "{{prompt_file}}""#,
+        ),
+    ];
+
+    let mut cache: std::collections::HashMap<&str, Option<String>> =
+        std::collections::HashMap::new();
+    presets
+        .into_iter()
+        .map(|(id, label, binary, template)| {
+            let path = cache
+                .entry(binary)
+                .or_insert_with(|| find_binary_on_path(binary))
+                .clone();
+            DetectedCli {
+                id: id.to_string(),
+                label: label.to_string(),
+                binary: binary.to_string(),
+                installed: path.is_some(),
+                path,
+                template: template.to_string(),
+            }
+        })
+        .collect()
+}
+
 #[tauri::command]
 #[specta::specta]
 fn export_crystallize_prompt(
     parent_id: Option<String>,
+    node_ids: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let dir = current_project_dir(&state)?;
     let graph = load_graph(&dir).map_err(|e| e.to_string())?;
+    let target_ids: std::collections::HashSet<String> = node_ids
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| !id.trim().is_empty())
+        .collect();
+    let has_explicit_targets = !target_ids.is_empty();
+
     let moodboard: Vec<_> = graph
         .nodes
         .iter()
         .filter(|n| {
             matches!(n.kind, NodeKind::Sticky | NodeKind::Image)
-                && (parent_id.is_none() || n.parent_id == parent_id)
+                && if has_explicit_targets {
+                    target_ids.contains(&n.id)
+                } else {
+                    parent_id.is_none() || n.parent_id == parent_id
+                }
         })
         .collect();
 
     let mut out = String::from(
-        "Synthesize the following bloxd moodboard items into Ghost-Node architecture proposals (`propose_node` / `propose_edge`, keeping `proposed: true` and leaving original moodboard nodes untouched):\n\n",
+        "Synthesize the following bloxd moodboard items into Ghost-Node architecture proposals.\n\
+If you have the `bloxd` MCP server connected, use `propose_node` / `propose_edge` (keeping `proposed: true` and leaving original moodboard nodes untouched).\n\
+Otherwise, add proposed nodes (`proposed: true`) and edges (`proposed: true`) directly to `.bloxd/graph.yaml` (never overwrite or delete existing nodes or moodboard items).\n\n",
     );
     if moodboard.is_empty() {
         out.push_str("- (No sticky/image moodboard nodes in the selected scope; scan `.bloxd/graph.yaml` for any moodboard items.)\n");
     } else {
         for n in moodboard {
-            out.push_str(&format!("- **{}** (`{}` / `{:?}`)", n.title, n.id, n.kind));
+            out.push_str(&format!(
+                "- **{}** (`{}` / `{:?}`, parent: `{}`)",
+                n.title,
+                n.id,
+                n.kind,
+                n.parent_id.as_deref().unwrap_or("root")
+            ));
             if !n.summary.trim().is_empty() {
                 out.push_str(&format!(": {}", n.summary.trim()));
             }
@@ -425,6 +824,8 @@ pub fn run() {
         cancel_task,
         clear_completed_tasks,
         dispatch_cli_task,
+        cancel_cli_task,
+        detect_available_clis,
         save_moodboard_asset_cmd,
         read_moodboard_asset_cmd,
         export_crystallize_prompt,

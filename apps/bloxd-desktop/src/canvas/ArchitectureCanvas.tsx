@@ -275,6 +275,7 @@ function CanvasInner() {
     checklists,
     drift,
     agentState,
+    activeCliJobs,
     undoStack,
     selectedNodeIds,
     currentParentId,
@@ -296,6 +297,7 @@ function CanvasInner() {
     copySelectedContext,
     enqueueNodesTask,
     runNodesInCli,
+    cancelCliJob,
     startPlacement,
     crystallizeMoodboard,
     addImageNode,
@@ -393,6 +395,25 @@ function CanvasInner() {
     }
     return null;
   }, [agentState, presenceTick]);
+
+  const cliNodeWorkKey = useMemo(() => {
+    const entries = Object.values(activeCliJobs).map((j) => `${j.run_id}:${j.node_ids.join(",")}`);
+    entries.sort();
+    return entries.join("|");
+  }, [activeCliJobs]);
+
+  const cliNodeWorkMap = useMemo(() => {
+    void cliNodeWorkKey;
+    const map = new Map<string, string>();
+    for (const job of Object.values(useProjectStore.getState().activeCliJobs)) {
+      for (const nid of job.node_ids) {
+        if (!map.has(nid)) {
+          map.set(nid, job.label);
+        }
+      }
+    }
+    return map;
+  }, [cliNodeWorkKey]);
 
   const handleImageFile = useCallback(
     async (file: File, dropClientPos?: { x: number; y: number }) => {
@@ -579,6 +600,7 @@ function CanvasInner() {
           return {
             id: n.id,
             type: "moodboard",
+            zIndex: 8,
             position: saved
               ? { x: saved.x, y: saved.y }
               : { x: 80 + (index % 3) * 280, y: 80 + Math.floor(index / 3) * 180 },
@@ -589,6 +611,7 @@ function CanvasInner() {
             data: {
               model: n,
               activeAgent: agentBadge,
+              cliWorking: cliNodeWorkMap.get(n.id) ?? null,
               onResizeNode: (id, rect) => updateNodeLayout(id, rect),
             } satisfies MoodboardFlowNodeData,
           };
@@ -597,6 +620,7 @@ function CanvasInner() {
         return {
           id: n.id,
           type: "bloxd",
+          zIndex: 8,
           position: saved
             ? { x: saved.x, y: saved.y }
             : { x: 80 + (index % 3) * 280, y: 80 + Math.floor(index / 3) * 150 },
@@ -611,6 +635,7 @@ function CanvasInner() {
             checklist: checklists[n.id],
             driftCount: drift?.drifted?.[n.id]?.length ?? 0,
             activeAgent: agentBadge,
+            cliWorking: cliNodeWorkMap.get(n.id) ?? null,
             externalIn,
             externalOut,
             onOpenLayer: handleOpenLayer,
@@ -656,6 +681,7 @@ function CanvasInner() {
             type: "moodboard",
             parentId: n.parent_id ?? undefined,
             extent: n.parent_id ? "parent" : undefined,
+            zIndex: 8,
             position: saved
               ? { x: saved.x, y: saved.y }
               : { x: 60 + (index % 3) * 280, y: 70 + Math.floor(index / 3) * 180 },
@@ -666,6 +692,7 @@ function CanvasInner() {
             data: {
               model: n,
               activeAgent: agentBadge,
+              cliWorking: cliNodeWorkMap.get(n.id) ?? null,
               onResizeNode: (id, rect) => updateNodeLayout(id, rect),
             } satisfies MoodboardFlowNodeData,
           };
@@ -676,6 +703,7 @@ function CanvasInner() {
           type: "bloxd",
           parentId: n.parent_id ?? undefined,
           extent: n.parent_id ? "parent" : undefined,
+          zIndex: isContainer ? 0 : 8,
           position: saved
             ? { x: saved.x, y: saved.y }
             : { x: 60 + (index % 3) * 280, y: 70 + Math.floor(index / 3) * 160 },
@@ -691,6 +719,7 @@ function CanvasInner() {
             driftCount: drift?.drifted?.[n.id]?.length ?? 0,
             isGroupContainer: isContainer,
             activeAgent: agentBadge,
+            cliWorking: cliNodeWorkMap.get(n.id) ?? null,
             onResizeNode: (id, rect) => updateNodeLayout(id, rect),
             onAcceptProposal: acceptNodeProposal,
             onRejectProposal: rejectNodeProposal,
@@ -699,7 +728,7 @@ function CanvasInner() {
       });
       applyWithPreservedSelection(nextNodes);
     }
-  }, [graph, layoutNodesMap, layoutUnifiedNodesMap, checklists, drift, activeAgentFocus, currentParentId, viewMode, childStats, handleOpenLayer, jumpToNode, updateNodeLayout, acceptNodeProposal, rejectNodeProposal]);
+  }, [graph, layoutNodesMap, layoutUnifiedNodesMap, checklists, drift, activeAgentFocus, cliNodeWorkMap, currentParentId, viewMode, childStats, handleOpenLayer, jumpToNode, updateNodeLayout, acceptNodeProposal, rejectNodeProposal]);
 
   // Restore saved viewport when switching layers or projects
   useEffect(() => {
@@ -2039,6 +2068,9 @@ function CanvasInner() {
           rightPressRef.current = { x: e.clientX, y: e.clientY, moved: false };
         } else if (e.button === 1) {
           middlePressRef.current = { x: e.clientX, y: e.clientY, moved: false };
+          if (!target?.closest("input, textarea, select, option")) {
+            e.preventDefault();
+          }
         }
       }}
       onMouseMoveCapture={(e) => {
@@ -2068,22 +2100,8 @@ function CanvasInner() {
         }
       }}
       onAuxClickCapture={(e) => {
-        if (e.button !== 1) return;
-        e.preventDefault();
-        if (middlePressRef.current?.moved) return;
-        const target = e.target as HTMLElement | null;
-        if (
-          target?.closest("button, input, textarea, select")
-        ) {
-          return;
-        }
-        const nodeEl = target?.closest(".react-flow__node[data-id]") as HTMLElement | null;
-        const nodeId = nodeEl?.getAttribute("data-id");
-        if (!nodeId) return;
-        if (viewMode === "nested") {
-          handleOpenLayer(nodeId);
-        } else {
-          openInspector(nodeId);
+        if (e.button === 1) {
+          e.preventDefault();
         }
       }}
       onDragOver={(e) => {
@@ -2105,6 +2123,38 @@ function CanvasInner() {
         shiftHeld ? "bloxd-shift-held" : ""
       }`}
     >
+      {Object.values(activeCliJobs).length > 0 && (
+        <div
+          className={`pointer-events-auto absolute left-1/2 z-30 flex max-w-[min(92vw,680px)] -translate-x-1/2 flex-col gap-1.5 ${
+            proposalCount > 0 ? "top-12" : "top-3"
+          }`}
+        >
+          {Object.values(activeCliJobs).map((job) => (
+            <div
+              key={job.run_id}
+              className="flex items-center gap-2.5 rounded-full border border-sky-400/50 bg-slate-900/95 px-3.5 py-1.5 text-xs shadow-2xl backdrop-blur-md"
+            >
+              <span className="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
+              <span className="shrink-0 font-medium text-sky-200">{job.label}</span>
+              <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                {Math.floor(job.elapsed_ms / 1000)}s
+              </span>
+              {job.last_line && (
+                <span className="min-w-0 truncate text-[11px] text-slate-300">
+                  {job.last_line}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void cancelCliJob(job.run_id)}
+                className="ml-1 shrink-0 cursor-pointer rounded-full border border-rose-500/40 bg-rose-950/60 px-2.5 py-0.5 text-[10px] font-medium text-rose-200 transition hover:bg-rose-900/80"
+              >
+                Stop
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {proposalCount > 0 && (
         <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-sky-400/50 bg-slate-900/95 px-3.5 py-1.5 text-xs shadow-2xl backdrop-blur-md">
           <span className="font-medium text-sky-200">
@@ -2172,6 +2222,9 @@ function CanvasInner() {
         }}
         onSelectionChange={onSelectionChange}
         connectionMode={ConnectionMode.Loose}
+        elevateNodesOnSelect={false}
+        minZoom={0.04}
+        maxZoom={6}
         panOnDrag={[1, 2]}
         selectionOnDrag
         selectionKeyCode="Shift"

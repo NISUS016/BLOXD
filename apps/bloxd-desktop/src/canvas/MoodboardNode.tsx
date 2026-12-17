@@ -6,6 +6,7 @@ import { useProjectStore } from "../store/useProjectStore";
 export interface MoodboardFlowNodeData extends Record<string, unknown> {
   model: BloxdNodeModel;
   activeAgent?: { agent: string; message?: string | null } | null;
+  cliWorking?: string | null;
   onResizeNode?: (
     nodeId: string,
     rect: { x: number; y: number; width: number; height: number }
@@ -55,7 +56,7 @@ export const MoodboardNode = memo(function MoodboardNode({
   data,
   selected,
 }: NodeProps) {
-  const { model, activeAgent, onResizeNode } = data as MoodboardFlowNodeData;
+  const { model, activeAgent, cliWorking, onResizeNode } = data as MoodboardFlowNodeData;
   const updateNode = useProjectStore((s) => s.updateNode);
   const deleteNode = useProjectStore((s) => s.deleteNode);
   const isInlineFocusTarget = useProjectStore((s) => s.inlineEditNodeId === model.id);
@@ -139,7 +140,11 @@ export const MoodboardNode = memo(function MoodboardNode({
             ? `${theme.shell} ${theme.border}`
             : "border-slate-700 bg-slate-900/90 text-slate-100"
         } ${selected ? "ring-2 ring-blue-500" : ""} ${
-          activeAgent ? "ring-2 ring-emerald-400/70" : ""
+          activeAgent
+            ? "ring-2 ring-emerald-400/70"
+            : cliWorking
+            ? "ring-2 ring-sky-400/70"
+            : ""
         }`}
       >
         <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
@@ -147,13 +152,25 @@ export const MoodboardNode = memo(function MoodboardNode({
             <span className="rounded bg-black/25 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-slate-300">
               {model.kind}
             </span>
-            {activeAgent && (
+            {(activeAgent || cliWorking) && (
               <span
-                title={`${activeAgent.agent}: ${activeAgent.message ?? "active"}`}
-                className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300"
+                title={
+                  activeAgent
+                    ? `${activeAgent.agent}: ${activeAgent.message ?? "active"}`
+                    : cliWorking ?? "Background AI working"
+                }
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-medium ${
+                  activeAgent
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "bg-sky-500/20 text-sky-300"
+                }`}
               >
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                {activeAgent.agent}
+                <span
+                  className={`h-1.5 w-1.5 animate-pulse rounded-full ${
+                    activeAgent ? "bg-emerald-400" : "bg-sky-400"
+                  }`}
+                />
+                {activeAgent ? activeAgent.agent : "AI working"}
               </span>
             )}
           </div>

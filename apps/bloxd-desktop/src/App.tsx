@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { AgentState, commands, ProjectSnapshot, TaskQueue } from "./bindings";
+import {
+  AgentState,
+  CliJobEvent,
+  commands,
+  ProjectSnapshot,
+  TaskQueue,
+} from "./bindings";
 import { ArchitectureCanvas } from "./canvas/ArchitectureCanvas";
 import { ObsidianGraph } from "./canvas/ObsidianGraph";
 import { AddNodeModal } from "./components/AddNodeModal";
@@ -24,6 +30,8 @@ export function App() {
     applyExternalSnapshot,
     applyExternalAgentState,
     applyExternalQueue,
+    applyCliJobEvent,
+    refreshDetectedClis,
     ascendLayer,
     goBackLayer,
     goForwardLayer,
@@ -43,6 +51,7 @@ export function App() {
 
   // Open initial project if launched via `bloxd open <path>` (--open <path>)
   useEffect(() => {
+    void refreshDetectedClis();
     commands
       .getInitialProject()
       .then((initialPath) => {
@@ -51,7 +60,7 @@ export function App() {
         }
       })
       .catch(() => {});
-  }, [openProject]);
+  }, [openProject, refreshDetectedClis]);
 
   // Listen for live `.bloxd/` edits from AI agents on disk
   useEffect(() => {
@@ -73,12 +82,19 @@ export function App() {
         applyExternalQueue(event.payload);
       }
     );
+    const unlistenCli = listen<CliJobEvent>(
+      "bloxd://cli-job-updated",
+      (event) => {
+        applyCliJobEvent(event.payload);
+      }
+    );
     return () => {
       unlistenGraph.then((fn) => fn());
       unlistenAgent.then((fn) => fn());
       unlistenQueue.then((fn) => fn());
+      unlistenCli.then((fn) => fn());
     };
-  }, [applyExternalSnapshot, applyExternalAgentState, applyExternalQueue]);
+  }, [applyExternalSnapshot, applyExternalAgentState, applyExternalQueue, applyCliJobEvent]);
 
   // Global keyboard & Mouse4/Mouse5 navigation shortcuts
   useEffect(() => {

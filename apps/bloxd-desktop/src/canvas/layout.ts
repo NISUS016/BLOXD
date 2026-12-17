@@ -6,16 +6,16 @@ export type LayoutDirection = "LR" | "TB";
 const DEFAULT_WIDTH = 260;
 const DEFAULT_HEIGHT = 136;
 
-// Approximate edge label pill dimensions
-const LABEL_CHAR_WIDTH = 6.3;
-const LABEL_H_PAD = 28;
-const LABEL_MAX_WIDTH = 210;
-const LABEL_HEIGHT = 28;
+// Approximate edge label reservation dimensions for ELK rank spacing
+const LABEL_CHAR_WIDTH = 5.6;
+const LABEL_H_PAD = 20;
+const LABEL_MAX_WIDTH = 135;
+const LABEL_HEIGHT = 24;
 
 export function estimateLabelWidth(label: string): number {
   return Math.min(
     LABEL_MAX_WIDTH,
-    Math.round(Math.min(34, label.length) * LABEL_CHAR_WIDTH + LABEL_H_PAD)
+    Math.round(Math.min(26, label.length) * LABEL_CHAR_WIDTH + LABEL_H_PAD)
   );
 }
 
@@ -206,15 +206,15 @@ export async function computeElkLayout(
     layoutOptions: {
       "elk.algorithm": "layered",
       "elk.direction": direction === "LR" ? "RIGHT" : "DOWN",
-      "elk.spacing.nodeNode": "72",
-      "elk.layered.spacing.nodeNodeBetweenLayers": direction === "LR" ? "160" : "120",
-      "elk.spacing.edgeNode": "40",
-      "elk.spacing.edgeEdge": "24",
-      "elk.spacing.edgeLabel": "14",
-      "elk.spacing.labelNode": "22",
+      "elk.spacing.nodeNode": "44",
+      "elk.layered.spacing.nodeNodeBetweenLayers": direction === "LR" ? "86" : "70",
+      "elk.spacing.edgeNode": "28",
+      "elk.spacing.edgeEdge": "18",
+      "elk.spacing.edgeLabel": "10",
+      "elk.spacing.labelNode": "14",
       "elk.edgeLabels.placement": "CENTER",
       "elk.layered.edgeLabels.sideSelection": "SMART_DOWN",
-      "elk.padding": `[top=${marginTop},left=50,bottom=40,right=50]`,
+      "elk.padding": `[top=${marginTop},left=40,bottom=36,right=40]`,
       "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
       "elk.layered.cycleBreaking.strategy": "DEPTH_FIRST",
     },
@@ -317,13 +317,13 @@ export async function computeElkHierarchicalLayout(
         id: n.id,
         children: children.map(buildElkNode),
         layoutOptions: {
-          "elk.padding": "[top=112,left=36,bottom=36,right=36]",
-          "elk.spacing.nodeNode": "56",
-          "elk.layered.spacing.nodeNodeBetweenLayers": direction === "LR" ? "120" : "96",
-          "elk.spacing.edgeNode": "32",
-          "elk.spacing.edgeEdge": "18",
-          "elk.spacing.edgeLabel": "10",
-          "elk.spacing.labelNode": "18",
+          "elk.padding": "[top=108,left=28,bottom=28,right=28]",
+          "elk.spacing.nodeNode": "36",
+          "elk.layered.spacing.nodeNodeBetweenLayers": direction === "LR" ? "74" : "60",
+          "elk.spacing.edgeNode": "22",
+          "elk.spacing.edgeEdge": "14",
+          "elk.spacing.edgeLabel": "8",
+          "elk.spacing.labelNode": "12",
           "elk.edgeLabels.placement": "CENTER",
         },
       };
@@ -351,15 +351,15 @@ export async function computeElkHierarchicalLayout(
       "elk.algorithm": "layered",
       "elk.direction": direction === "LR" ? "RIGHT" : "DOWN",
       "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-      "elk.spacing.nodeNode": "68",
-      "elk.layered.spacing.nodeNodeBetweenLayers": direction === "LR" ? "150" : "120",
-      "elk.spacing.edgeNode": "38",
-      "elk.spacing.edgeEdge": "20",
-      "elk.spacing.edgeLabel": "12",
-      "elk.spacing.labelNode": "20",
+      "elk.spacing.nodeNode": "48",
+      "elk.layered.spacing.nodeNodeBetweenLayers": direction === "LR" ? "92" : "74",
+      "elk.spacing.edgeNode": "28",
+      "elk.spacing.edgeEdge": "16",
+      "elk.spacing.edgeLabel": "10",
+      "elk.spacing.labelNode": "14",
       "elk.edgeLabels.placement": "CENTER",
       "elk.layered.edgeLabels.sideSelection": "SMART_DOWN",
-      "elk.padding": "[top=50,left=50,bottom=40,right=50]",
+      "elk.padding": "[top=40,left=40,bottom=36,right=40]",
       "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
       "elk.layered.cycleBreaking.strategy": "DEPTH_FIRST",
     },
@@ -422,8 +422,8 @@ export function computeUnifiedContainerSizes(
     });
 
     const containerSize = {
-      width: Math.max(baseWidth, maxRight + 36),
-      height: Math.max(baseHeight, maxBottom + 36),
+      width: Math.max(baseWidth, maxRight + 28),
+      height: Math.max(baseHeight, maxBottom + 28),
     };
     sizes[node.id] = containerSize;
     return containerSize;

@@ -40,6 +40,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
     graph,
     drift,
     taskQueue,
+    currentParentId,
     viewMode,
     layoutDirection,
     snapToGrid,
@@ -47,6 +48,9 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
     selectedNodeId,
     selectedNodeIds,
     selectedEdgeId,
+    detectedClis,
+    cliCommandTemplate,
+    setCliCommandTemplate,
     loading,
     saveStatus,
     lastSavedAt,
@@ -140,6 +144,31 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
   const hasMoodboardItems = (graph?.nodes ?? []).some(
     (n) => n.kind === "sticky" || n.kind === "image"
   );
+  const moodNodeSet = new Set(
+    (graph?.nodes ?? [])
+      .filter((n) => n.kind === "sticky" || n.kind === "image")
+      .map((n) => n.id)
+  );
+  const selectedCandidate =
+    selectedNodeIds.length > 0
+      ? selectedNodeIds
+      : selectedNodeId
+      ? [selectedNodeId]
+      : [];
+  const selectedMoodCount = selectedCandidate.filter((id) =>
+    moodNodeSet.has(id)
+  ).length;
+  const scopeMoodCount = (graph?.nodes ?? []).filter(
+    (n) =>
+      (n.kind === "sticky" || n.kind === "image") &&
+      (viewMode !== "nested" ||
+        currentParentId === null ||
+        n.parent_id === currentParentId)
+  ).length;
+  const activeCliPreset = detectedClis.find(
+    (c) => c.template.trim() === cliCommandTemplate.trim()
+  );
+  const activeCliSelectValue = activeCliPreset ? activeCliPreset.id : "__custom__";
 
   const handleOpenFolder = async () => {
     const selected = await open({
@@ -330,9 +359,49 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                       Crystallize
                     </button>
                     {crystallizeOpen && (
-                      <div className="absolute right-0 top-full z-50 mt-2 w-60 rounded-xl border border-slate-700 bg-slate-900/95 p-2.5 text-xs shadow-2xl backdrop-blur-md">
-                        <div className="mb-2 font-semibold text-slate-100">
-                          Crystallize Moodboard
+                      <div className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-slate-700 bg-slate-900/95 p-2.5 text-xs shadow-2xl backdrop-blur-md">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-100">
+                            Crystallize Moodboard
+                          </span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                            {selectedMoodCount > 0
+                              ? `${selectedMoodCount} selected`
+                              : `${scopeMoodCount} in view`}
+                          </span>
+                        </div>
+                        <div className="mb-2.5">
+                          <label className="mb-1 block text-[10px] font-medium text-slate-400">
+                            AI CLI Runner
+                          </label>
+                          <select
+                            value={activeCliSelectValue}
+                            onChange={(e) => {
+                              const picked = detectedClis.find(
+                                (c) => c.id === e.target.value
+                              );
+                              if (picked) {
+                                setCliCommandTemplate(picked.template);
+                              }
+                            }}
+                            className="w-full cursor-pointer rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 outline-none focus:border-violet-500"
+                          >
+                            {detectedClis.map((cli) => (
+                              <option key={cli.id} value={cli.id}>
+                                {cli.installed
+                                  ? `✓ ${cli.label}`
+                                  : `○ ${cli.label} (not found)`}
+                              </option>
+                            ))}
+                            {activeCliSelectValue === "__custom__" && (
+                              <option value="__custom__">Custom CLI command</option>
+                            )}
+                          </select>
+                          {activeCliPreset && !activeCliPreset.installed && (
+                            <p className="mt-1 text-[10px] leading-snug text-amber-300/90">
+                              <code>{activeCliPreset.binary}</code> not found on PATH — pick an installed runner or use Queue below.
+                            </p>
+                          )}
                         </div>
                         <div className="flex flex-col gap-1.5">
                           <button
@@ -343,7 +412,9 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                             }}
                             className="cursor-pointer rounded-md bg-emerald-600 px-2.5 py-1.5 text-left font-medium text-white hover:bg-emerald-500"
                           >
-                            Run in CLI Now
+                            Run in{" "}
+                            {activeCliPreset ? activeCliPreset.label : "Custom CLI"}{" "}
+                            Now
                           </button>
                           <button
                             type="button"
@@ -353,7 +424,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                             }}
                             className="cursor-pointer rounded-md bg-violet-600 px-2.5 py-1.5 text-left font-medium text-white hover:bg-violet-500"
                           >
-                            Queue for MCP Agent
+                            Queue for MCP Agent (Any IDE)
                           </button>
                           <button
                             type="button"

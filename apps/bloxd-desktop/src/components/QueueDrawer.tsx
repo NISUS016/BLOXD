@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { TaskStatus } from "../bindings";
-import { CLI_PRESETS, useProjectStore } from "../store/useProjectStore";
+import { useProjectStore } from "../store/useProjectStore";
 
 const STATUS_BADGE: Record<TaskStatus, string> = {
   pending: "border-slate-600 bg-slate-800 text-slate-300",
@@ -17,6 +17,7 @@ export function QueueDrawer({
 }) {
   const {
     taskQueue,
+    detectedClis,
     cliCommandTemplate,
     setCliCommandTemplate,
     cancelQueuedTask,
@@ -68,19 +69,31 @@ export function QueueDrawer({
       {showCliConfig && (
         <div className="mb-3 space-y-2 rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-[11px]">
           <div className="flex flex-wrap gap-1">
-            {CLI_PRESETS.map((preset) => {
-              const active = cliCommandTemplate === preset.template;
+            {detectedClis.map((preset) => {
+              const active = cliCommandTemplate.trim() === preset.template.trim();
               return (
                 <button
                   key={preset.id}
                   type="button"
+                  title={
+                    preset.installed
+                      ? `Detected: ${preset.path ?? preset.binary}`
+                      : `${preset.binary} not found on PATH`
+                  }
                   onClick={() => setCliCommandTemplate(preset.template)}
-                  className={`cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
                     active
                       ? "border-blue-500/60 bg-blue-500/20 text-blue-200"
-                      : "border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                      : preset.installed
+                      ? "border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600"
+                      : "border-slate-800/80 bg-slate-950 text-slate-500 hover:border-slate-700 hover:text-slate-300"
                   }`}
                 >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      preset.installed ? "bg-emerald-400" : "bg-slate-600"
+                    }`}
+                  />
                   {preset.label}
                 </button>
               );

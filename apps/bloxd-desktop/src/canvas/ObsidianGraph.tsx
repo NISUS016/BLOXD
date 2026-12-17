@@ -429,7 +429,7 @@ export function ObsidianGraph() {
           const rect = canvas.getBoundingClientRect();
           const cam = cameraRef.current;
           const factor = e.deltaY < 0 ? 1.1 : 0.9;
-          const nextK = Math.min(4, Math.max(0.2, cam.k * factor));
+          const nextK = Math.min(6, Math.max(0.05, cam.k * factor));
           const mx = e.clientX - rect.left - rect.width / 2;
           const my = e.clientY - rect.top - rect.height / 2;
           cam.x = mx - ((mx - cam.x) / cam.k) * nextK;

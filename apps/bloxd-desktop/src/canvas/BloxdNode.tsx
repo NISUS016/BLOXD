@@ -33,6 +33,7 @@ export interface BloxdFlowNodeData extends Record<string, unknown> {
   driftCount?: number;
   isGroupContainer?: boolean;
   activeAgent?: { agent: string; message?: string | null } | null;
+  cliWorking?: string | null;
   externalIn?: ExternalEdgeRef[];
   externalOut?: ExternalEdgeRef[];
   onOpenLayer?: (nodeId: string) => void;
@@ -126,6 +127,7 @@ export const BloxdNode = memo(function BloxdNode({
     driftCount = 0,
     isGroupContainer,
     activeAgent,
+    cliWorking,
     externalIn = [],
     externalOut = [],
     onOpenLayer,
@@ -216,6 +218,8 @@ export const BloxdNode = memo(function BloxdNode({
             ? "border-dashed border-sky-400/75 bg-slate-900/60 opacity-85 backdrop-blur-sm"
             : activeAgent
             ? "border-emerald-400/90 bg-slate-900/95 ring-2 ring-emerald-400/35"
+            : cliWorking
+            ? "border-sky-400/90 bg-slate-900/95 ring-2 ring-sky-400/35"
             : `bg-slate-900/95 ${statusStyle.border}`
         } ${selected && !isInlineEditing ? "ring-2 ring-blue-500" : ""} ${
           isGroupContainer && !isProposed ? "bg-slate-900/50 backdrop-blur-sm" : ""
@@ -228,6 +232,8 @@ export const BloxdNode = memo(function BloxdNode({
               ? "bg-sky-400/70"
               : activeAgent
               ? "bg-emerald-400"
+              : cliWorking
+              ? "bg-sky-400"
               : kindStyle.accentBar
           }`}
         />
@@ -320,15 +326,28 @@ export const BloxdNode = memo(function BloxdNode({
           </div>
         ) : (
           <>
-            {activeAgent && (
+            {(activeAgent || cliWorking) && (
           <div
-            title={`${activeAgent.agent}: ${activeAgent.message ?? "Working here"}`}
-            className="mb-1 flex min-w-0 shrink-0 items-center gap-1.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-200 ring-1 ring-emerald-500/30"
+            title={
+              activeAgent
+                ? `${activeAgent.agent}: ${activeAgent.message ?? "Working here"}`
+                : cliWorking ?? "Background AI working"
+            }
+            className={`mb-1 flex min-w-0 shrink-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-[10px] ring-1 ${
+              activeAgent
+                ? "bg-emerald-500/15 text-emerald-200 ring-emerald-500/30"
+                : "bg-sky-500/15 text-sky-200 ring-sky-500/30"
+            }`}
           >
-            <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" />
+            <span
+              className={`h-1.5 w-1.5 shrink-0 animate-pulse rounded-full ${
+                activeAgent ? "bg-emerald-400" : "bg-sky-400"
+              }`}
+            />
             <span className="truncate font-medium">
-              {activeAgent.agent}
-              {activeAgent.message ? `: ${activeAgent.message}` : ""}
+              {activeAgent
+                ? `${activeAgent.agent}${activeAgent.message ? `: ${activeAgent.message}` : ""}`
+                : cliWorking}
             </span>
           </div>
         )}

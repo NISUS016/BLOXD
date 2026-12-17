@@ -4,7 +4,9 @@ import {
   BloxdEdge,
   BloxdNode,
   ChecklistProgress,
+  CliJobEvent,
   commands,
+  DetectedCli,
   DriftReport,
   EdgeKind,
   EdgeRoute,
@@ -32,47 +34,93 @@ export type PlacementKind = "node" | "sticky";
 
 const WIRE_STYLE_KEY = "bloxd.wireStyle";
 const CLI_TEMPLATE_KEY = "bloxd.cliCommandTemplate";
-const LEGACY_DEFAULT_CLI_TEMPLATE =
-  'wt.exe -d "{{project_dir}}" cmd /k claude "Read {{prompt_file}} and implement it"';
+const LEGACY_CLI_DEFAULTS = new Set([
+  'wt.exe -d "{{project_dir}}" cmd /k claude "Read {{prompt_file}} and implement it"',
+  'wt.exe -d "{{project_dir}}" cmd /k agy --mode auto -i "Read {{prompt_file}} and execute it"',
+  'agy -p --mode auto "Read {{prompt_file}} and execute it"',
+]);
 
 export const CLI_PRESETS = [
   {
-    id: "agy-terminal",
-    label: "Antigravity (Terminal)",
+    id: "opencode",
+    label: "OpenCode",
+    binary: "opencode",
     template:
-      'wt.exe -d "{{project_dir}}" cmd /k agy --mode auto -i "Read {{prompt_file}} and execute it"',
+      'opencode run --auto -f "{{prompt_file}}" "Follow the instructions in the attached prompt file."',
   },
   {
     id: "agy-headless",
-    label: "Antigravity (Headless)",
-    template: 'agy -p --mode auto "Read {{prompt_file}} and execute it"',
+    label: "Antigravity CLI",
+    binary: "agy",
+    template: 'agy --mode=auto -p="Read {{prompt_file}} and execute it"',
   },
   {
-    id: "opencode",
-    label: "OpenCode",
+    id: "agy-terminal",
+    label: "Antigravity (Terminal)",
+    binary: "agy",
     template:
-      'wt.exe -d "{{project_dir}}" cmd /k opencode run --auto -f "{{prompt_file}}" "Follow the instructions in the attached prompt file."',
+      'wt.exe -d "{{project_dir}}" cmd /k agy --mode=auto -i="Read {{prompt_file}} and execute it"',
   },
   {
     id: "claude",
     label: "Claude Code",
-    template:
-      'wt.exe -d "{{project_dir}}" cmd /k claude "Read {{prompt_file}} and execute it"',
+    binary: "claude",
+    template: 'claude -p "Read {{prompt_file}} and execute it"',
+  },
+  {
+    id: "codex",
+    label: "Codex CLI",
+    binary: "codex",
+    template: 'codex exec "Read {{prompt_file}} and execute it"',
+  },
+  {
+    id: "gemini",
+    label: "Gemini CLI",
+    binary: "gemini",
+    template: 'gemini -p "Read {{prompt_file}} and execute it"',
+  },
+  {
+    id: "aider",
+    label: "Aider",
+    binary: "aider",
+    template: 'wt.exe -d "{{project_dir}}" cmd /k aider --message-file "{{prompt_file}}"',
   },
 ] as const;
 
 const DEFAULT_CLI_TEMPLATE = CLI_PRESETS[0].template;
 
+function hasSavedUserCliTemplate(): boolean {
+  try {
+    const saved = localStorage.getItem(CLI_TEMPLATE_KEY);
+    return Boolean(saved && saved.trim() && !LEGACY_CLI_DEFAULTS.has(saved));
+  } catch {
+    return false;
+  }
+}
+
 function loadInitialCliTemplate(): string {
   try {
     const saved = localStorage.getItem(CLI_TEMPLATE_KEY);
-    if (saved && saved.trim() && saved !== LEGACY_DEFAULT_CLI_TEMPLATE) {
+    if (saved && saved.trim() && !LEGACY_CLI_DEFAULTS.has(saved)) {
       return saved;
     }
   } catch {
     // ignore
   }
   return DEFAULT_CLI_TEMPLATE;
+}
+
+function findUninstalledPresetMatch(
+  template: string,
+  detectedClis: DetectedCli[]
+): DetectedCli | null {
+  if (detectedClis.length === 0) return null;
+  const normalized = template.trim();
+  const match = detectedClis.find((cli) => cli.template.trim() === normalized);
+  if (match && !match.installed) {
+    return match;
+  }
+  return null;
 }
 
 function loadInitialWireStyle(): WireStyle {
@@ -138,6 +186,8 @@ interface ProjectState {
   drift: DriftReport | null;
   agentState: AgentState | null;
   taskQueue: TaskQueue | null;
+  activeCliJobs: Record<string, CliJobEvent>;
+  detectedClis: DetectedCli[];
   cliCommandTemplate: string;
   loading: boolean;
   saving: boolean;
@@ -152,6 +202,9 @@ interface ProjectState {
   applyExternalSnapshot: (snapshot: ProjectSnapshot) => void;
   applyExternalAgentState: (state: AgentState) => void;
   applyExternalQueue: (queue: TaskQueue) => void;
+  applyCliJobEvent: (event: CliJobEvent) => void;
+  cancelCliJob: (runId: string) => Promise<void>;
+  refreshDetectedClis: () => Promise<void>;
   clearActivity: () => Promise<void>;
   setCliCommandTemplate: (tpl: string) => void;
   enqueueNodesTask: (nodeIds: string[], prompt: string) => Promise<void>;
@@ -166,7 +219,10 @@ interface ProjectState {
     title?: string,
     pos?: { x: number; y: number }
   ) => Promise<BloxdNode | null>;
-  crystallizeMoodboard: (mode: "cli" | "copy" | "queue") => Promise<void>;
+  crystallizeMoodboard: (
+    mode: "cli" | "copy" | "queue",
+    targetNodeIds?: string[]
+  ) => Promise<void>;
   startPlacement: (mode: PlacementKind, cursor?: { x: number; y: number }) => void;
   cancelPlacement: () => void;
   setInlineEditNodeId: (nodeId: string | null) => void;
@@ -469,6 +525,15 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     drift: null,
     agentState: null,
     taskQueue: null,
+    activeCliJobs: {},
+    detectedClis: CLI_PRESETS.map((p) => ({
+      id: p.id,
+      label: p.label,
+      binary: p.binary,
+      installed: false,
+      path: null,
+      template: p.template,
+    })),
     cliCommandTemplate: loadInitialCliTemplate(),
     loading: false,
     saving: false,
@@ -548,6 +613,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           saveError: null,
         });
         get().checkDrift();
+        void get().refreshDetectedClis();
       } catch (err) {
         set({
           loading: false,
@@ -591,6 +657,61 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
     applyExternalAgentState: (agentState) => set({ agentState }),
     applyExternalQueue: (taskQueue) => set({ taskQueue }),
+
+    applyCliJobEvent: (event) => {
+      if (event.status === "running") {
+        set((s) => ({
+          activeCliJobs: { ...s.activeCliJobs, [event.run_id]: event },
+        }));
+        return;
+      }
+      set((s) => {
+        const next = { ...s.activeCliJobs };
+        delete next[event.run_id];
+        return { activeCliJobs: next };
+      });
+      if (event.status === "done") {
+        triggerToast(`${event.label} finished`, "success");
+      } else if (event.status === "cancelled") {
+        triggerToast(`Stopped: ${event.label}`, "info");
+      } else if (event.status === "error") {
+        triggerToast(
+          event.error ? `CLI error: ${event.error}` : `${event.label} failed`,
+          "error"
+        );
+      }
+    },
+
+    cancelCliJob: async (runId) => {
+      try {
+        await commands.cancelCliTask(runId);
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to stop CLI job",
+          "error"
+        );
+      }
+    },
+
+    refreshDetectedClis: async () => {
+      try {
+        const clis = await commands.detectAvailableClis();
+        const currentTemplate = get().cliCommandTemplate;
+        const currentPreset = clis.find((c) => c.template === currentTemplate);
+        const shouldAutoSelect =
+          !hasSavedUserCliTemplate() || (currentPreset && !currentPreset.installed);
+        const firstInstalled = clis.find((c) => c.installed);
+
+        set({
+          detectedClis: clis,
+          ...(shouldAutoSelect && firstInstalled
+            ? { cliCommandTemplate: firstInstalled.template }
+            : {}),
+        });
+      } catch {
+        // Ignore detection errors when outside Tauri runtime.
+      }
+    },
 
     clearActivity: async () => {
       try {
@@ -653,9 +774,23 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
     runNodesInCli: async (nodeIds, extraPrompt = "") => {
       try {
-        const tpl = get().cliCommandTemplate;
-        await commands.dispatchCliTask(tpl, nodeIds, extraPrompt);
-        triggerToast("Launched local CLI task", "success");
+        const { cliCommandTemplate: tpl, detectedClis } = get();
+        const missing = findUninstalledPresetMatch(tpl, detectedClis);
+        if (missing) {
+          triggerToast(
+            `${missing.label} (${missing.binary}) was not found on PATH — pick an installed runner or Queue for MCP Agent`,
+            "error"
+          );
+          return;
+        }
+        const jobLabel =
+          nodeIds.length === 1
+            ? `Running AI on ${nodeIds[0]}`
+            : nodeIds.length > 1
+            ? `Running AI on ${nodeIds.length} nodes`
+            : "Running AI task";
+        await commands.dispatchCliTask(tpl, nodeIds, extraPrompt, jobLabel);
+        triggerToast("Started background AI CLI task", "info");
       } catch (err) {
         triggerToast(
           err instanceof Error ? err.message : "Failed to launch CLI task",
@@ -666,15 +801,28 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
     runQueuedTaskInCli: async (task) => {
       try {
-        const tpl = get().cliCommandTemplate;
+        const { cliCommandTemplate: tpl, detectedClis } = get();
+        const missing = findUninstalledPresetMatch(tpl, detectedClis);
+        if (missing) {
+          triggerToast(
+            `${missing.label} (${missing.binary}) was not found on PATH — pick an installed runner or run from your IDE MCP chat`,
+            "error"
+          );
+          return;
+        }
         const prompt = [
           `Queued Task ID: ${task.id}`,
           `If using the bloxd MCP server, first call \`claim_task\` with \`task_id: "${task.id}"\`, execute the instructions below, and finish by calling \`complete_task\` with \`task_id: "${task.id}"\`.`,
           "",
           task.prompt,
         ].join("\n");
-        await commands.dispatchCliTask(tpl, task.node_ids, prompt);
-        triggerToast(`Launched task "${task.id}" in CLI`, "success");
+        await commands.dispatchCliTask(
+          tpl,
+          task.node_ids,
+          prompt,
+          `Running queued task (${task.id})`
+        );
+        triggerToast(`Started task "${task.id}" in background`, "info");
       } catch (err) {
         triggerToast(
           err instanceof Error ? err.message : "Failed to launch queued task",
@@ -798,23 +946,76 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       }
     },
 
-    crystallizeMoodboard: async (mode) => {
-      const { graph, currentParentId, viewMode, cliCommandTemplate } = get();
+    crystallizeMoodboard: async (mode, targetNodeIds) => {
+      const {
+        graph,
+        currentParentId,
+        viewMode,
+        cliCommandTemplate,
+        detectedClis,
+        selectedNodeId,
+        selectedNodeIds,
+      } = get();
       if (!graph) return;
+
       const scopeParent = viewMode === "nested" ? currentParentId : null;
+      const candidateSelection =
+        targetNodeIds && targetNodeIds.length > 0
+          ? targetNodeIds
+          : selectedNodeIds.length > 0
+          ? selectedNodeIds
+          : selectedNodeId
+          ? [selectedNodeId]
+          : [];
+
+      const moodNodeSet = new Set(
+        graph.nodes
+          .filter((n) => n.kind === "sticky" || n.kind === "image")
+          .map((n) => n.id)
+      );
+      const explicitMoodIds = candidateSelection.filter((id) => moodNodeSet.has(id));
+      const moodIds =
+        explicitMoodIds.length > 0
+          ? explicitMoodIds
+          : graph.nodes
+              .filter(
+                (n) =>
+                  (n.kind === "sticky" || n.kind === "image") &&
+                  (scopeParent === null || n.parent_id === scopeParent)
+              )
+              .map((n) => n.id);
+
       try {
-        const prompt = await commands.exportCrystallizePrompt(scopeParent);
-        const moodIds = graph.nodes
-          .filter(
-            (n) =>
-              (n.kind === "sticky" || n.kind === "image") &&
-              (scopeParent === null || n.parent_id === scopeParent)
-          )
-          .map((n) => n.id);
+        if (mode === "cli") {
+          const missing = findUninstalledPresetMatch(cliCommandTemplate, detectedClis);
+          if (missing) {
+            triggerToast(
+              `${missing.label} (${missing.binary}) was not found on PATH — pick an installed AI Runner or Queue for MCP Agent`,
+              "error"
+            );
+            return;
+          }
+        }
+
+        const prompt = await commands.exportCrystallizePrompt(
+          scopeParent,
+          explicitMoodIds.length > 0 ? explicitMoodIds : null
+        );
 
         if (mode === "cli") {
-          await commands.dispatchCliTask(cliCommandTemplate, moodIds, prompt);
-          triggerToast("Launched Crystallize in CLI", "success");
+          const activeCli = detectedClis.find(
+            (c) => c.template.trim() === cliCommandTemplate.trim()
+          );
+          const runnerName = activeCli ? activeCli.label : "Custom CLI";
+          await commands.dispatchCliTask(
+            cliCommandTemplate,
+            moodIds,
+            prompt,
+            explicitMoodIds.length === 1
+              ? `Crystallizing sticky via ${runnerName}…`
+              : `Crystallizing ${moodIds.length} moodboard item(s) via ${runnerName}…`
+          );
+          triggerToast(`Crystallizing via ${runnerName} in background…`, "info");
         } else if (mode === "copy") {
           await navigator.clipboard.writeText(prompt);
           triggerToast("Copied Crystallize Moodboard prompt", "success");

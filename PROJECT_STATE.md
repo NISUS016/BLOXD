@@ -37,23 +37,23 @@
   - **Phase 2 — Live Agent Presence & Activity Feed (`3cbf861`):** Ephemeral `.bloxd/.agent-state.json` (gitignored via `.bloxd/.gitignore`), typed `WatchKind` watcher channels (`bloxd://agent-state-updated`), `set_active_focus` & `log_activity` MCP tools, 5-min auto-fading pulsing node badge, and collapsible `ActivityFeed`.
   - **Phase 3 — Direct Task Dispatch & Agent Queue (`3cbf861`):** `.bloxd/queue.yaml`, `get_next_task`/`claim_task`/`complete_task` MCP tools (`15` tools total), `bloxd://queue-updated` watcher event, `QueueDrawer` + temp-file Windows CLI runner, and `Queue Task` / `Run in CLI` controls.
   - **Phase 4 — Moodboard Nodes & Crystallize (`3cbf861`):** `sticky` / `image` nodes, path-safe `.bloxd/assets/` read/write (base64 `data:` URIs), `MoodboardNode` (`+ Sticky`, 5 swatches, `Ctrl+V`/drop images), and `crystallize_moodboard` MCP prompt / `bloxd prompt crystallize` / Toolbar `Crystallize` popover.
-- **v0.4 UX Polish, Radial Menu, CLI Presets & MCP Shadow Shim (`0439e10` + CLI dispatch commit):**
+- **v0.4 UX Polish, Radial Menu, Background Multi-CLI Runner & MCP Shadow Shim (`0439e10`, `e5dede2`, + morning fixes):**
   - **Compact Toolbar & Save Indicator:** Hover title shows full project path + 1-click Copy; multi-state colored floppy SVG save indicator (`saved` / `unsaved` / `saving` / `error` / `synced`) with hover dialog + `Ctrl+S` immediate flush; unclipped `Open` button.
   - **Expanded Mouse, Placement & Cursors:** Context-aware right-click `RadialMenu` (`Pane`, `Node`, `Selection`, `Edge`), cursor-attached click-to-place ghost + inline card editing (`+ Node` / `+ Sticky` from Toolbar & Radial Menu), and action-locked cursors across canvas, handles, resizers, edges, and Graph view.
-  - **Direct CLI Dispatch & Presets:** Added `Crystallize → Run in CLI Now`, `QueueDrawer → Run in CLI` for pending tasks, 1-click `CLI_PRESETS` (`Antigravity (Terminal)`, `Antigravity (Headless)`, `OpenCode`, `Claude Code`), and universal MCP-or-file execution fallback note.
+  - **Streaming Headless CLI Dispatch & Cross-CLI Compatibility:** `detect_available_clis` scans `PATH` (`OpenCode`, `Antigravity CLI`/`Terminal`, `Claude Code`, `Codex`, `Gemini`, `Aider`), streams live `bloxd://cli-job-updated` progress (`CREATE_NO_WINDOW` piped runner, floating `AI Working` pill + timer + Stop button + node pulse badge), fixes `agy --mode=auto -p="..."`, targets selected moodboard items (`N selected`), and supports both MCP and non-MCP `.bloxd/graph.yaml` writes.
 
 ## 4. Recent Fixes & Current Repo Delta
 
-- **Latest HEAD base:** `0439e10` (radial menu, compact toolbar, placement mode, cursors, state persistence, MCP shadow shim), followed by `Crystallize` / `QueueDrawer` CLI execution & presets (`pnpm build` — 86 modules, `cargo test --workspace` — 13 tests, `cargo build -p bloxd-desktop` passing).
+- **Latest HEAD base:** `e5dede2`, adding live-verified navigation, zoom/spacing, streaming runner, and multi-CLI Crystallize fixes (`pnpm build` — 86 modules, `cargo test --workspace` — 13 tests, `cargo build -p bloxd-desktop` passing).
+- **Canvas Navigation, Layering & Zoom:** Fixed middle-mouse panning across cards/containers and stopped false Inspector opens (`onAuxClickCapture`); prevented container selection from hiding edges (`elevateNodesOnSelect={false}` + explicit z-index layers); tightened ELK spacing/label reservation (`layout.ts`); widened zoom range (`minZoom={0.04}` / `maxZoom={6}` on Canvas, `0.05..6` on Graph view).
 - **Canvas State & Watcher Fixes (`0439e10`):** Split node-builder deps from `layout.viewports` + preserved selection across zoom/pan; wired React Flow `onDelete` to Zustand `deleteNodes`/`deleteEdge`; widened `lib.rs` write cooldown (`1200 ms`) + `pendingGraphSave` guard; added `crates/bloxd-cli/src/mcp_shim.rs` (`bloxd-mcp.exe`) + `scripts/setup-mcp-dev.ps1` + Git `post-commit` auto-build hook.
 
 ## 5. Active Planning Thread (Next Session Hit-List)
 
-Known issues from live testing to fix first next session (before visual/UI overhaul):
-1. **Crystallize graph corruption / layout mess:** Investigate why graph/layout became messy after AI CLI ran `Crystallize` (user to share exact screenshots/repro next session; inspect `auto_place_missing_nodes`, parent/child coordinates, and watcher reloads during CLI writes).
-2. **Annoying CLI popup window:** Switch default / UX away from opening visible terminal popups (`wt.exe`) toward clean background execution inside bloxd.
-3. **Middle mouse pan broken universally + falsely opens Node Inspector:** Fix middle-click `onAuxClickCapture` (`openInspector` in Unified view triggers on containers while navigating) and allow smooth middle-mouse drag panning even when pointer starts on a node/container card.
-4. **No live canvas feedback while CLI runs in background:** Stream background CLI process status/activity (spinner, active pill, live timer/log progress, auto-clearing on process exit) directly onto the canvas & target node(s).
+Remaining items to verify or schedule next (before visual/UI overhaul):
+1. **Ghost-Node layout watch during Crystallize:** Keep an eye on `auto_place_missing_nodes` / parent-child layout across multi-node Ghost proposals if more edge cases show up in complex graphs.
+2. **Zoom-out ceiling feedback:** Confirm whether `minZoom={0.04}` (`0.05` in Graph view) feels deep enough for large graphs.
+3. **Visual & Design-System Overhaul (Parked):** Dedicated typography, surface hierarchy, and theme pass once core functionality is complete.
 
 ## 6. Long-Term Vision Parking Lot
 
