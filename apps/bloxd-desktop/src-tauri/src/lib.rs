@@ -5,14 +5,15 @@ use bloxd_core::drift::{
 };
 use bloxd_core::{
     auto_place_missing_nodes, cancel_task as core_cancel_task,
+    check_implementation as core_check_implementation,
     clear_agent_activity as core_clear_agent_activity,
     clear_completed_tasks as core_clear_completed_tasks, compile_task_prompt,
     compute_project_checklists, enqueue_task as core_enqueue_task, init_or_open_project,
     load_agent_state, load_graph, load_graph_with_retry, load_layout, load_queue,
     read_moodboard_asset_data_url, read_node_spec as core_read_node_spec,
     save_graph as core_save_graph, save_layout as core_save_layout, save_moodboard_asset,
-    write_node_spec as core_write_node_spec, AgentState, DriftReport, Graph, Layout, NodeKind,
-    ProjectSnapshot, ProjectWatcher, QueuedTask, TaskQueue, WatchKind,
+    write_node_spec as core_write_node_spec, AgentState, DriftReport, Graph, ImplCheckReport,
+    Layout, NodeKind, ProjectSnapshot, ProjectWatcher, QueuedTask, TaskQueue, WatchKind,
 };
 use serde::Serialize;
 use specta_typescript::Typescript;
@@ -268,6 +269,14 @@ fn check_git_drift(state: State<'_, AppState>) -> Result<DriftReport, String> {
 
 #[tauri::command]
 #[specta::specta]
+fn check_implementation(state: State<'_, AppState>) -> Result<ImplCheckReport, String> {
+    let dir = current_project_dir(&state)?;
+    let graph = load_graph(&dir).map_err(|e| e.to_string())?;
+    Ok(core_check_implementation(&dir, &graph))
+}
+
+#[tauri::command]
+#[specta::specta]
 fn mark_nodes_synced(
     node_ids: Vec<String>,
     state: State<'_, AppState>,
@@ -354,7 +363,8 @@ fn dispatch_cli_task(
     compiled.push_str(
         "\n## Execution Mode\n\
          - If the `bloxd` MCP server is available in this CLI, use `propose_node` / `propose_edge` / `set_active_focus` / `log_activity` (and `claim_task` / `complete_task` if a Queued Task ID is specified).\n\
-         - Otherwise, read `.bloxd/AGENTS.md` and update `.bloxd/graph.yaml` (using `proposed: true` on new proposals, never modifying `.bloxd/layout.json`) and `.bloxd/specs/*.md` directly, opening any `.bloxd/assets/*` image paths as needed.\n",
+         - When implementing staged or planned nodes, update `linked_files`, check off `- [x]` tasks in `.bloxd/specs/*.md`, and set `status` to `done` (via `update_status` or `.bloxd/graph.yaml`) once implemented.\n\
+         - Otherwise, read `.bloxd/AGENTS.md` and update `.bloxd/graph.yaml` (nodes: `id`, `title`, `kind`, `parent_id`, `status`, `proposed: true`, `proposal_note`, `linked_files`, `spec_file`; edges: `id`, `source`, `target`, `label`, `kind: data_flow|dependency|sequence|triggers`, `proposed: true` — use `source`/`target`, NOT `from`/`to`; never modify `.bloxd/layout.json`) and `.bloxd/specs/*.md` directly, opening any `.bloxd/assets/*` image paths as needed.\n",
     );
 
     let millis = SystemTime::now()
@@ -672,7 +682,13 @@ fn detect_available_clis() -> Vec<DetectedCli> {
             "opencode",
             "OpenCode",
             "opencode",
-            r#"opencode run --auto -f "{{prompt_file}}" "Follow the instructions in the attached prompt file.""#,
+            r#"opencode run --standalone --auto --archived -f "{{prompt_file}}" "Follow the instructions in the attached prompt file.""#,
+        ),
+        (
+            "opencode-deepseek-free",
+            "OpenCode (DeepSeek v4.1 Free)",
+            "opencode",
+            r#"opencode run --standalone --auto --archived -m opencode/deepseek-v4.1-flash-free -f "{{prompt_file}}" "Follow the instructions in the attached prompt file.""#,
         ),
         (
             "agy-headless",
@@ -765,7 +781,7 @@ fn export_crystallize_prompt(
     let mut out = String::from(
         "Synthesize the following bloxd moodboard items into Ghost-Node architecture proposals.\n\
 If you have the `bloxd` MCP server connected, use `propose_node` / `propose_edge` (keeping `proposed: true` and leaving original moodboard nodes untouched).\n\
-Otherwise, add proposed nodes (`proposed: true`) and edges (`proposed: true`) directly to `.bloxd/graph.yaml` (never overwrite or delete existing nodes or moodboard items).\n\n",
+Otherwise, add proposed nodes (`proposed: true`, `status: planned`, `proposal_note`, `linked_files`, `spec_file`) and edges (`id`, `source`, `target`, `label`, `kind: data_flow | dependency | sequence | triggers`, `proposed: true`) directly to `.bloxd/graph.yaml` (use `source`/`target`, NOT `from`/`to`; never overwrite or delete existing nodes or moodboard items).\n\n",
     );
     if moodboard.is_empty() {
         out.push_str("- (No sticky/image moodboard nodes in the selected scope; scan `.bloxd/graph.yaml` for any moodboard items.)\n");
@@ -815,6 +831,7 @@ pub fn run() {
         export_node_context,
         export_multi_node_context,
         check_git_drift,
+        check_implementation,
         mark_nodes_synced,
         export_drift_sync_prompt,
         get_agent_state,

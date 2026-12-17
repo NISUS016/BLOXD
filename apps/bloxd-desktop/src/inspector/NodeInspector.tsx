@@ -62,6 +62,7 @@ export function NodeInspector() {
   const {
     graph,
     drift,
+    implReport,
     inspectedNodeId,
     openInspector,
     updateNode,
@@ -72,6 +73,9 @@ export function NodeInspector() {
     copyNodeContext,
     enqueueNodesTask,
     runNodesInCli,
+    acceptNodeProposal,
+    rejectNodeProposal,
+    promoteNodeToMain,
   } = useProjectStore();
 
   const node = graph?.nodes.find((n) => n.id === inspectedNodeId) ?? null;
@@ -204,6 +208,62 @@ export function NodeInspector() {
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
+        {node.proposed && (
+          <div className="rounded-lg border border-sky-400/50 bg-sky-950/35 p-2.5 text-sky-200">
+            <div className="flex items-center justify-between font-semibold">
+              <span>Ghost Proposal</span>
+              <span className="font-mono text-[10px] text-sky-300">PROPOSED</span>
+            </div>
+            {node.proposal_note && (
+              <p className="mt-1 text-[11px] italic text-sky-200/90">
+                {node.proposal_note}
+              </p>
+            )}
+            <div className="mt-2 flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => acceptNodeProposal(node.id)}
+                className="flex-1 cursor-pointer rounded bg-emerald-600/90 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+              >
+                ✓ Accept to Staging
+              </button>
+              <button
+                type="button"
+                onClick={() => rejectNodeProposal(node.id)}
+                className="flex-1 cursor-pointer rounded border border-rose-500/40 bg-rose-950/60 px-2 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-900/80"
+              >
+                ✕ Reject
+              </button>
+            </div>
+          </div>
+        )}
+        {!node.proposed && node.staged && (
+          <div className="rounded-lg border border-violet-400/50 bg-violet-950/30 p-2.5 text-violet-100">
+            <div className="flex items-center justify-between font-semibold">
+              <span>Staged Until Coded</span>
+              <span className="font-mono text-[10px] text-violet-300">
+                {implReport?.nodes[node.id]?.percent ?? (node.status === "done" ? 100 : 0)}% CODED
+              </span>
+            </div>
+            {implReport?.nodes[node.id] && (
+              <div className="mt-1 text-[10px] text-slate-300">
+                {implReport.nodes[node.id].matched_files.length} matched file(s) (
+                {implReport.nodes[node.id].loc} LOC) ·{" "}
+                {implReport.nodes[node.id].checklist_done}/
+                {implReport.nodes[node.id].checklist_total} tasks
+              </div>
+            )}
+            <div className="mt-2 flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => promoteNodeToMain(node.id)}
+                className="flex-1 cursor-pointer rounded bg-emerald-600/90 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+              >
+                ↑ Promote to Main
+              </button>
+            </div>
+          </div>
+        )}
         <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
           <div className="mb-1.5 font-medium text-slate-300">
             Agent Dispatch
@@ -292,12 +352,16 @@ export function NodeInspector() {
             <button
               type="button"
               onClick={() => {
-                setViewMode("nested");
-                setCurrentParentId(node.id);
+                if (node.proposed || node.staged) {
+                  setViewMode("proposals");
+                } else {
+                  setViewMode("nested");
+                  setCurrentParentId(node.id);
+                }
               }}
               className="w-full cursor-pointer rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-blue-300 transition hover:bg-slate-800"
             >
-              Open Layer →
+              {node.proposed || node.staged ? "In Proposals Staging" : "Open Layer →"}
             </button>
           </div>
         </div>

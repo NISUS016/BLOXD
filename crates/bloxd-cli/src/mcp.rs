@@ -287,6 +287,9 @@ fn call_tool(project_dir: &Path, name: &str, args: &Value) -> Result<Value, Stri
                             obj["proposal_note"] = json!(note);
                         }
                     }
+                    if n.staged {
+                        obj["staged"] = json!(true);
+                    }
                     if matches!(n.kind, NodeKind::Sticky | NodeKind::Image) && !n.summary.is_empty() {
                         obj["summary"] = json!(n.summary);
                     }
@@ -416,6 +419,7 @@ fn call_tool(project_dir: &Path, name: &str, args: &Value) -> Result<Value, Stri
                     constraints,
                     synced_commit: None,
                     proposed: false,
+                    staged: args.get("staged").and_then(|v| v.as_bool()).unwrap_or(false),
                     proposal_note: None,
                     asset_path: None,
                     sticky_color: None,
@@ -537,6 +541,9 @@ fn call_tool(project_dir: &Path, name: &str, args: &Value) -> Result<Value, Stri
                 .find(|n| n.id == node_id)
                 .ok_or_else(|| format!("node '{node_id}' not found"))?;
             node.status = status;
+            if node.status == Status::Done && node.staged {
+                node.staged = false;
+            }
             if let Some(files) = args.get("linked_files").and_then(|v| v.as_array()) {
                 node.linked_files = files
                     .iter()
@@ -631,6 +638,7 @@ fn call_tool(project_dir: &Path, name: &str, args: &Value) -> Result<Value, Stri
                     constraints,
                     synced_commit: None,
                     proposed: true,
+                    staged: false,
                     proposal_note,
                     asset_path: None,
                     sticky_color: None,

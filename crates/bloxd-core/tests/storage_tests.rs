@@ -2,12 +2,13 @@ use bloxd_core::context::{compile_multi_node_context, compile_node_context};
 use bloxd_core::drift::{check_git_drift, mark_nodes_synced};
 use bloxd_core::{
     accept_all_proposals, accept_edge_proposal, accept_node_proposal, auto_place_missing_nodes,
-    cancel_task, claim_task, clear_agent_activity, clear_completed_tasks, complete_task,
-    enqueue_task, get_next_pending_task, init_or_open_project, load_agent_state, load_graph,
-    load_layout, log_activity, parse_checklist_progress, read_moodboard_asset_data_url,
-    read_node_spec, reject_all_proposals, reject_edge_proposal, reject_node_proposal, save_graph,
-    save_layout, save_moodboard_asset, set_active_focus, write_node_spec, BloxdError, Edge,
-    EdgeKind, EdgeRoute, Node, NodeKind, NodeLayout, Point2D, Status, TaskStatus,
+    cancel_task, check_implementation, claim_task, clear_agent_activity, clear_completed_tasks,
+    complete_task, enqueue_task, get_next_pending_task, init_or_open_project, load_agent_state,
+    load_graph, load_layout, log_activity, parse_checklist_progress, promote_coded_nodes,
+    read_moodboard_asset_data_url, read_node_spec, reject_all_proposals, reject_edge_proposal,
+    reject_node_proposal, save_graph, save_layout, save_moodboard_asset, set_active_focus,
+    write_node_spec, BloxdError, Edge, EdgeKind, EdgeRoute, Node, NodeKind, NodeLayout, Point2D,
+    Status, TaskStatus,
 };
 use std::process::Command;
 use tempfile::TempDir;
@@ -25,6 +26,7 @@ fn make_node(id: &str, title: &str, kind: NodeKind, parent_id: Option<&str>) -> 
         constraints: vec![],
         synced_commit: None,
         proposed: false,
+        staged: false,
         proposal_note: None,
         asset_path: None,
         sticky_color: None,
@@ -364,7 +366,9 @@ fn proposals_accept_reject_and_incremental_unified_placement() {
     // Accept single node + edge, and test single edge rejection
     assert!(accept_node_proposal(&mut snapshot.graph, "cache"));
     assert!(accept_edge_proposal(&mut snapshot.graph, "e-api-cache"));
-    assert!(!snapshot.graph.nodes.iter().find(|n| n.id == "cache").unwrap().proposed);
+    let accepted_cache = snapshot.graph.nodes.iter().find(|n| n.id == "cache").unwrap();
+    assert!(!accepted_cache.proposed);
+    assert!(accepted_cache.staged);
     assert!(!snapshot.graph.edges[0].proposed);
 
     snapshot.graph.edges.push(Edge {
@@ -499,4 +503,84 @@ fn moodboard_assets_roundtrip_and_traversal_guard() {
         read_moodboard_asset_data_url(dir.path(), "../secret.png"),
         Err(BloxdError::InvalidAssetPath(_))
     ));
+}
+
+#[test]
+fn check_implementation_scores_files_checklists_and_graduation() {
+    let dir = TempDir::new().unwrap();
+    let mut snapshot = init_or_open_project(dir.path()).unwrap();
+
+    let mut uncoded = make_node("auth", "Auth Middleware", NodeKind::Module, None);
+    uncoded.staged = true;
+    uncoded.linked_files = vec!["src/auth.rs".into()];
+
+    let mut ready = make_node("rate-limit", "Rate Limiter", NodeKind::Module, None);
+    ready.staged = true;
+    ready.linked_files = vec!["./src/rate_limit.rs".into()];
+
+    snapshot.graph.nodes = vec![uncoded, ready];
+    write_node_spec(dir.path(), "auth", "- [ ] Add JWT verify\n- [ ] Unit tests\n").unwrap();
+    write_node_spec(dir.path(), "rate-limit", "- [x] Token bucket\n").unwrap();
+
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("src/rate_limit.rs"),
+        "pub fn allow() -> bool { true }\n",
+    )
+    .unwrap();
+
+    let report = check_implementation(dir.path(), &snapshot.graph);
+    let auth_status = report.nodes.get("auth").unwrap();
+    assert_eq!(auth_status.percent, 0);
+    assert!(!auth_status.ready_to_promote);
+    assert_eq!(auth_status.missing_patterns, vec!["src/auth.rs".to_string()]);
+    assert_eq!(auth_status.checklist_total, 2);
+
+    let rl_status = report.nodes.get("rate-limit").unwrap();
+    assert_eq!(rl_status.percent, 100);
+    assert!(rl_status.ready_to_promote);
+    assert_eq!(rl_status.matched_files, vec!["src/rate_limit.rs".to_string()]);
+    assert!(rl_status.loc >= 1);
+
+    let promoted = promote_coded_nodes(&mut snapshot.graph, Some(&["rate-limit".to_string()]));
+    assert_eq!(promoted, 1);
+    assert!(!snapshot.graph.nodes.iter().find(|n| n.id == "rate-limit").unwrap().staged);
+    assert!(snapshot.graph.nodes.iter().find(|n| n.id == "auth").unwrap().staged);
+}
+
+#[test]
+fn load_graph_normalizes_edge_aliases_and_missing_ids() {
+    let dir = TempDir::new().unwrap();
+    init_or_open_project(dir.path()).unwrap();
+    std::fs::write(
+        dir.path().join(".bloxd/graph.yaml"),
+        r#"version: 1
+project: alias-test
+updated_at: "2026-12-17T16:00:00Z"
+nodes:
+  - id: api
+    title: API
+    kind: service
+    status: done
+  - id: auth
+    title: Auth
+    kind: module
+    status: planned
+    proposed: true
+edges:
+  - from: api
+    to: auth
+    kind: uses
+    proposed: true
+"#,
+    )
+    .unwrap();
+
+    let loaded = load_graph(dir.path()).unwrap();
+    assert_eq!(loaded.edges.len(), 1);
+    assert_eq!(loaded.edges[0].id, "e-api-auth");
+    assert_eq!(loaded.edges[0].source, "api");
+    assert_eq!(loaded.edges[0].target, "auth");
+    assert_eq!(loaded.edges[0].kind, EdgeKind::Dependency);
+    assert!(loaded.edges[0].proposed);
 }

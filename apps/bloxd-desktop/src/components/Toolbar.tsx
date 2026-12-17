@@ -57,7 +57,6 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
     saveError,
     openProject,
     flushSave,
-    setViewMode,
     setLayoutDirection,
     toggleSnapToGrid,
     autoLayoutCurrentLayer,
@@ -303,14 +302,14 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
             <button
               type="button"
               onClick={(e) => {
-                if (viewMode === "graph") {
+                if (viewMode === "graph" || viewMode === "proposals") {
                   onOpenAddNode();
                 } else {
                   startPlacement("node", { x: e.clientX, y: e.clientY });
                 }
               }}
               title={
-                viewMode === "graph"
+                viewMode === "graph" || viewMode === "proposals"
                   ? "Create a new node"
                   : placementMode === "node"
                   ? "Click canvas to place node (Esc to cancel)"
@@ -325,7 +324,7 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
               {placementMode === "node" ? "Place Node…" : "+ Node"}
             </button>
 
-            {viewMode !== "graph" && (
+            {(viewMode === "nested" || viewMode === "unified") && (
               <>
                 <button
                   type="button"
@@ -628,42 +627,6 @@ export function Toolbar({ onOpenAddNode, onOpenPalette }: ToolbarProps) {
                 Delete
               </button>
             )}
-
-            <div className="inline-flex h-7 shrink-0 items-center rounded-md border border-slate-800 bg-slate-900 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setViewMode("nested")}
-                className={`inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded px-2 font-medium transition ${
-                  viewMode === "nested"
-                    ? "bg-slate-800 text-slate-100"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                Nested
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("unified")}
-                className={`inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded px-2 font-medium transition ${
-                  viewMode === "unified"
-                    ? "bg-slate-800 text-slate-100"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                Unified
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("graph")}
-                className={`inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded px-2 font-medium transition ${
-                  viewMode === "graph"
-                    ? "bg-slate-800 text-slate-100"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                Graph
-              </button>
-            </div>
           </>
         )}
 

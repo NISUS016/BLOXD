@@ -11,6 +11,7 @@ import {
   EdgeKind,
   EdgeRoute,
   Graph,
+  ImplCheckReport,
   Layout,
   NodeKind,
   NodeLayout,
@@ -27,7 +28,129 @@ import {
   LayoutDirection,
 } from "../canvas/layout";
 
-export type ViewMode = "nested" | "unified" | "graph";
+export type ViewMode = "nested" | "unified" | "graph" | "proposals";
+
+export function isMainVisibleNode(n: BloxdNode): boolean {
+  return !n.proposed && !n.staged;
+}
+
+function buildLayerEdgesForElk(
+  nodes: BloxdNode[],
+  edges: BloxdEdge[],
+  visibleIds: Set<string>
+): BloxdEdge[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const findVisibleAncestor = (id: string): string | null => {
+    let cur: string | undefined | null = id;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      if (visibleIds.has(cur)) return cur;
+      seen.add(cur);
+      cur = byId.get(cur)?.parent_id;
+    }
+    return null;
+  };
+
+  const directEdgesInLayer = edges.filter(
+    (e) => visibleIds.has(e.source) && visibleIds.has(e.target)
+  );
+  const directPairSet = new Set(
+    directEdgesInLayer.map((e) => `${e.source}->${e.target}`)
+  );
+  const rolledBuckets = new Map<
+    string,
+    { source: string; target: string; labels: string[]; kind: EdgeKind }
+  >();
+
+  for (const e of edges) {
+    const src = findVisibleAncestor(e.source);
+    const dst = findVisibleAncestor(e.target);
+    if (!src || !dst || src === dst) continue;
+    const pk = `${src}->${dst}`;
+    if (directPairSet.has(pk)) continue;
+    const entry = rolledBuckets.get(pk) ?? {
+      source: src,
+      target: dst,
+      labels: [],
+      kind: e.kind,
+    };
+    if (e.label) entry.labels.push(e.label);
+    rolledBuckets.set(pk, entry);
+  }
+
+  const rolledEdgesForElk: BloxdEdge[] = [...rolledBuckets.entries()].map(
+    ([pk, info]) => ({
+      id: `rollup-${pk}`,
+      source: info.source,
+      target: info.target,
+      label:
+        info.labels.length === 1
+          ? info.labels[0]
+          : `${info.labels.length || 1} links`,
+      kind: info.kind,
+    })
+  );
+
+  return [...directEdgesInLayer, ...rolledEdgesForElk];
+}
+
+function detectAffectedMainParents(
+  prevGraph: Graph,
+  nextGraph: Graph
+): Set<string | null> {
+  const affected = new Set<string | null>();
+  const prevMain = new Map(
+    prevGraph.nodes.filter(isMainVisibleNode).map((n) => [n.id, n])
+  );
+  const nextMain = new Map(
+    nextGraph.nodes.filter(isMainVisibleNode).map((n) => [n.id, n])
+  );
+
+  for (const [id, nextNode] of nextMain) {
+    const prevNode = prevMain.get(id);
+    if (!prevNode) {
+      affected.add(nextNode.parent_id ?? null);
+    } else if ((prevNode.parent_id ?? null) !== (nextNode.parent_id ?? null)) {
+      affected.add(prevNode.parent_id ?? null);
+      affected.add(nextNode.parent_id ?? null);
+    }
+  }
+  for (const [id, prevNode] of prevMain) {
+    if (!nextMain.has(id)) {
+      affected.add(prevNode.parent_id ?? null);
+    }
+  }
+
+  const prevMainEdgeKeys = new Map(
+    prevGraph.edges
+      .filter((e) => prevMain.has(e.source) && prevMain.has(e.target))
+      .map((e) => [e.id, `${e.source}->${e.target}`])
+  );
+  const nextMainEdgeKeys = new Map(
+    nextGraph.edges
+      .filter((e) => nextMain.has(e.source) && nextMain.has(e.target))
+      .map((e) => [e.id, `${e.source}->${e.target}`])
+  );
+
+  for (const e of nextGraph.edges) {
+    const src = nextMain.get(e.source);
+    const dst = nextMain.get(e.target);
+    if (src && dst && prevMainEdgeKeys.get(e.id) !== `${e.source}->${e.target}`) {
+      affected.add(src.parent_id ?? null);
+      affected.add(dst.parent_id ?? null);
+    }
+  }
+  for (const e of prevGraph.edges) {
+    const src = prevMain.get(e.source);
+    const dst = prevMain.get(e.target);
+    if (src && dst && nextMainEdgeKeys.get(e.id) !== `${e.source}->${e.target}`) {
+      affected.add(src.parent_id ?? null);
+      affected.add(dst.parent_id ?? null);
+    }
+  }
+
+  return affected;
+}
 export type WireStyle = "ortho" | "circuit" | "bezier";
 export type SaveStatus = "saved" | "unsaved" | "saving" | "error" | "synced";
 export type PlacementKind = "node" | "sticky";
@@ -38,6 +161,7 @@ const LEGACY_CLI_DEFAULTS = new Set([
   'wt.exe -d "{{project_dir}}" cmd /k claude "Read {{prompt_file}} and implement it"',
   'wt.exe -d "{{project_dir}}" cmd /k agy --mode auto -i "Read {{prompt_file}} and execute it"',
   'agy -p --mode auto "Read {{prompt_file}} and execute it"',
+  'opencode run --auto -f "{{prompt_file}}" "Follow the instructions in the attached prompt file."',
 ]);
 
 export const CLI_PRESETS = [
@@ -46,7 +170,14 @@ export const CLI_PRESETS = [
     label: "OpenCode",
     binary: "opencode",
     template:
-      'opencode run --auto -f "{{prompt_file}}" "Follow the instructions in the attached prompt file."',
+      'opencode run --standalone --auto --archived -f "{{prompt_file}}" "Follow the instructions in the attached prompt file."',
+  },
+  {
+    id: "opencode-deepseek-free",
+    label: "OpenCode (DeepSeek v4.1 Free)",
+    binary: "opencode",
+    template:
+      'opencode run --standalone --auto --archived -m opencode/deepseek-v4.1-flash-free -f "{{prompt_file}}" "Follow the instructions in the attached prompt file."',
   },
   {
     id: "agy-headless",
@@ -184,6 +315,7 @@ interface ProjectState {
   inlineEditNodeId: string | null;
   checklists: Record<string, ChecklistProgress>;
   drift: DriftReport | null;
+  implReport: ImplCheckReport | null;
   agentState: AgentState | null;
   taskQueue: TaskQueue | null;
   activeCliJobs: Record<string, CliJobEvent>;
@@ -241,6 +373,8 @@ interface ProjectState {
   openInspector: (nodeId: string | null) => void;
   updateSpecChecklist: (nodeId: string, specText: string) => void;
   checkDrift: () => Promise<void>;
+  checkImplementation: () => Promise<void>;
+  verifyImplementationInCli: (nodeIds?: string[]) => Promise<void>;
   markSynced: (nodeIds: string[]) => Promise<void>;
   copyDriftSyncPrompt: (nodeIds: string[]) => Promise<void>;
   copySelectedContext: () => Promise<void>;
@@ -263,11 +397,15 @@ interface ProjectState {
   rejectEdgeProposal: (id: string) => void;
   acceptAllProposals: () => void;
   rejectAllProposals: () => void;
+  promoteNodeToMain: (id: string) => void;
+  promoteCodedNodes: () => number;
+  stageNodeToProposals: (id: string) => void;
 
   updateNodeLayout: (id: string, patch: Partial<NodeLayout>) => void;
   updateEdgeLabelOffset: (edgeId: string, offset: { x: number; y: number } | null) => void;
   updateViewport: (layerKey: string, viewport: Viewport) => void;
   autoLayoutCurrentLayer: (direction?: LayoutDirection) => Promise<void>;
+  autoLayoutMainLayers: (parentIds: (string | null)[], includeUnified?: boolean) => Promise<void>;
   ensureLayerLayout: (parentId: string | null) => void;
   ensureUnifiedMissingNodes: () => void;
   copyNodeContext: (nodeId: string) => Promise<void>;
@@ -280,6 +418,7 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingGraphSave = false;
 let pendingLayoutSave = false;
 let inFlightSaves = 0;
+let autoLayoutGen = 0;
 
 function slugifyId(title: string, existingIds: Set<string>): string {
   const base =
@@ -523,6 +662,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     inlineEditNodeId: null,
     checklists: {},
     drift: null,
+    implReport: null,
     agentState: null,
     taskQueue: null,
     activeCliJobs: {},
@@ -595,6 +735,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           graph: snapshot.graph,
           layout: snapshot.layout,
           checklists: snapshot.checklists ?? {},
+          drift: null,
+          implReport: null,
           agentState,
           taskQueue,
           currentParentId: null,
@@ -613,6 +755,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           saveError: null,
         });
         get().checkDrift();
+        void get().checkImplementation();
         void get().refreshDetectedClis();
       } catch (err) {
         set({
@@ -627,13 +770,45 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         // Skip stale disk reload while local mutations are pending or flushing to disk.
         return;
       }
-      const { currentParentId, selectedNodeId, selectedNodeIds } = get();
-      const nodeIds = new Set(snapshot.graph.nodes.map((n) => n.id));
+      const {
+        graph: prevGraph,
+        layout: prevLayout,
+        undoStack,
+        currentParentId,
+        selectedNodeId,
+        selectedNodeIds,
+      } = get();
+
+      let autoPromoted = 0;
+      const normalizedNodes = snapshot.graph.nodes.map((n) => {
+        if (n.staged && n.status === "done") {
+          autoPromoted += 1;
+          return { ...n, staged: false };
+        }
+        return n;
+      });
+      const nextGraph: Graph =
+        autoPromoted > 0 ? { ...snapshot.graph, nodes: normalizedNodes } : snapshot.graph;
+
+      const affectedMainParents = prevGraph
+        ? detectAffectedMainParents(prevGraph, nextGraph)
+        : new Set<string | null>();
+
+      const nextUndo =
+        prevGraph && prevLayout && affectedMainParents.size > 0
+          ? [
+              ...undoStack,
+              { graph: structuredClone(prevGraph), layout: structuredClone(prevLayout) },
+            ].slice(-MAX_UNDO_HISTORY)
+          : undoStack;
+
+      const nodeIds = new Set(nextGraph.nodes.map((n) => n.id));
       clearSyncedFlash();
       set({
-        graph: snapshot.graph,
+        graph: nextGraph,
         layout: snapshot.layout,
         checklists: snapshot.checklists ?? {},
+        undoStack: nextUndo,
         currentParentId:
           currentParentId && nodeIds.has(currentParentId)
             ? currentParentId
@@ -645,6 +820,9 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         lastSavedAt: new Date().toLocaleTimeString(),
         saveError: null,
       });
+      if (autoPromoted > 0) {
+        scheduleSaveGraph();
+      }
       syncedFlashTimer = setTimeout(() => {
         syncedFlashTimer = null;
         if (get().saveStatus === "synced") {
@@ -652,7 +830,34 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         }
       }, 3000);
       get().checkDrift();
-      triggerToast("Synced .bloxd/ changes from disk", "info");
+      void get().checkImplementation();
+
+      if (affectedMainParents.size > 0) {
+        void get().autoLayoutMainLayers([...affectedMainParents], true);
+      }
+
+      const prevProposalCount = prevGraph
+        ? prevGraph.nodes.filter((n) => n.proposed || n.staged).length
+        : 0;
+      const nextProposalCount = nextGraph.nodes.filter(
+        (n) => n.proposed || n.staged
+      ).length;
+
+      if (autoPromoted > 0) {
+        triggerToast(
+          `Auto-promoted ${autoPromoted} coded node(s) to Main & updated layout`,
+          "success"
+        );
+      } else if (affectedMainParents.size > 0) {
+        triggerToast("Synced .bloxd/ & updated layout automatically", "info");
+      } else if (nextProposalCount > prevProposalCount) {
+        triggerToast(
+          `Synced ${nextProposalCount} item(s) in Proposals tab`,
+          "info"
+        );
+      } else {
+        triggerToast("Synced .bloxd/ changes from disk", "info");
+      }
     },
 
     applyExternalAgentState: (agentState) => set({ agentState }),
@@ -1112,11 +1317,21 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       if (!graph) return;
       const target = graph.nodes.find((n) => n.id === nodeId);
       if (!target) return;
+      if (target.proposed || target.staged) {
+        set({
+          viewMode: "proposals",
+          selectedNodeId: target.id,
+          selectedNodeIds: [target.id],
+          selectedEdgeId: null,
+        });
+        return;
+      }
       const targetParent = target.parent_id ?? null;
       get().setCurrentParentId(targetParent);
       set({
         viewMode: "nested",
         selectedNodeId: target.id,
+        selectedNodeIds: [target.id],
         selectedEdgeId: null,
       });
     },
@@ -1241,6 +1456,68 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       }
     },
 
+    checkImplementation: async () => {
+      if (!get().projectPath) return;
+      try {
+        const implReport = await commands.checkImplementation();
+        set({ implReport });
+      } catch {
+        // ignore if project not open
+      }
+    },
+
+    verifyImplementationInCli: async (nodeIds) => {
+      const { graph, cliCommandTemplate, detectedClis } = get();
+      if (!graph) return;
+      const missing = findUninstalledPresetMatch(cliCommandTemplate, detectedClis);
+      if (missing) {
+        triggerToast(
+          `${missing.label} (${missing.binary}) was not found on PATH — pick an installed runner in Crystallize / Queue`,
+          "error"
+        );
+        return;
+      }
+      const targetIds =
+        nodeIds && nodeIds.length > 0
+          ? nodeIds
+          : graph.nodes
+              .filter((n) => n.proposed || n.staged || n.status === "planned")
+              .map((n) => n.id);
+      if (targetIds.length === 0) {
+        triggerToast("No proposed or staged nodes to verify", "info");
+        return;
+      }
+      const extraPrompt = [
+        "Audit actual source code implementation in the repository for these staged/planned bloxd nodes:",
+        ...targetIds.map((id) => `- \`${id}\``),
+        "",
+        "For each node:",
+        "1. Inspect the repository source files & tests to verify what is already built vs missing.",
+        "2. Populate `linked_files` accurately in `.bloxd/graph.yaml` (or via MCP `upsert_node` / `update_status`).",
+        "3. Update checkboxes (`- [x]` / `- [ ]`) in `.bloxd/specs/<id>.md` to reflect real implemented code.",
+        '4. Set `status` to `"done"` (if completely implemented), `"in_progress"` (if partially implemented), or `"planned"` (if uncoded).',
+        "Do NOT modify source code — audit and update `.bloxd/` metadata only.",
+      ].join("\n");
+
+      try {
+        await commands.dispatchCliTask(
+          cliCommandTemplate,
+          targetIds,
+          extraPrompt,
+          `Checking implementation for ${targetIds.length} node(s)…`
+        );
+        triggerToast(
+          `Checking code implementation for ${targetIds.length} node(s)…`,
+          "info"
+        );
+      } catch (err) {
+        triggerToast(
+          err instanceof Error ? err.message : "Failed to run implementation check",
+          "error"
+        );
+      }
+    },
+
     markSynced: async (nodeIds) => {
       try {
         await commands.markNodesSynced(nodeIds);
@@ -1305,7 +1582,12 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         { graph: structuredClone(graph), layout: structuredClone(layout) },
       ].slice(-MAX_UNDO_HISTORY);
 
-      const resolvedParent = parentId !== undefined ? parentId : currentParentId;
+      const resolvedParent =
+        viewMode === "proposals"
+          ? parentId ?? null
+          : parentId !== undefined
+          ? parentId
+          : currentParentId;
       const existingIds = new Set(graph.nodes.map((n) => n.id));
       const id = slugifyId(title, existingIds);
 
@@ -1318,6 +1600,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         summary: summary.trim(),
         linked_files: [],
         spec_file: `specs/${id}.md`,
+        ...(viewMode === "proposals" ? { staged: true } : {}),
       };
 
       const siblings = graph.nodes.filter(
@@ -1442,6 +1725,18 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     updateNode: (id, patch) => {
       const { graph, layout, undoStack } = get();
       if (!graph || !layout) return;
+      const target = graph.nodes.find((n) => n.id === id);
+      if (!target) return;
+
+      const effectivePatch: Partial<BloxdNode> = { ...patch };
+      const autoGraduating =
+        target.staged &&
+        patch.status === "done" &&
+        patch.staged === undefined;
+      if (autoGraduating) {
+        effectivePatch.staged = false;
+      }
+
       const nextUndo = [
         ...undoStack,
         { graph: structuredClone(graph), layout: structuredClone(layout) },
@@ -1449,10 +1744,20 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       const nextGraph: Graph = {
         ...graph,
         updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-        nodes: graph.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+        nodes: graph.nodes.map((n) =>
+          n.id === id ? { ...n, ...effectivePatch } : n
+        ),
       };
       set({ graph: nextGraph, undoStack: nextUndo, redoStack: [] });
       scheduleSaveGraph();
+
+      if (autoGraduating) {
+        void get().autoLayoutMainLayers([target.parent_id ?? null], true);
+        triggerToast(`Promoted "${target.title}" to Main`, "success");
+      }
+      if (patch.linked_files !== undefined || patch.status !== undefined) {
+        void get().checkImplementation();
+      }
     },
 
     deleteNode: (id) => {
@@ -1602,24 +1907,42 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     acceptNodeProposal: (id) => {
       const { graph, layout, undoStack } = get();
       if (!graph || !layout) return;
-      if (!graph.nodes.some((n) => n.id === id && n.proposed)) return;
+      const target = graph.nodes.find((n) => n.id === id && n.proposed);
+      if (!target) return;
       const nextUndo = [
         ...undoStack,
         { graph: structuredClone(graph), layout: structuredClone(layout) },
       ].slice(-MAX_UNDO_HISTORY);
+      const goesToMain = target.status === "done";
       set({
         graph: {
           ...graph,
           updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
           nodes: graph.nodes.map((n) =>
-            n.id === id ? { ...n, proposed: false, proposal_note: null } : n
+            n.id === id
+              ? {
+                  ...n,
+                  proposed: false,
+                  staged: !goesToMain,
+                  proposal_note: null,
+                }
+              : n
           ),
         },
         undoStack: nextUndo,
         redoStack: [],
       });
       scheduleSaveGraph();
-      triggerToast(`Accepted node "${id}"`, "success");
+      void get().checkImplementation();
+      if (goesToMain) {
+        void get().autoLayoutMainLayers([target.parent_id ?? null], true);
+        triggerToast(`Accepted "${target.title}" onto Main`, "success");
+      } else {
+        triggerToast(
+          `Accepted "${target.title}" into Staging (stays in Proposals until coded)`,
+          "success"
+        );
+      }
     },
 
     rejectNodeProposal: (id) => {
@@ -1707,10 +2030,13 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     acceptAllProposals: () => {
       const { graph, layout, undoStack } = get();
       if (!graph || !layout) return;
+      const proposedNodes = graph.nodes.filter((n) => n.proposed);
       const count =
-        graph.nodes.filter((n) => n.proposed).length +
-        graph.edges.filter((e) => e.proposed).length;
+        proposedNodes.length + graph.edges.filter((e) => e.proposed).length;
       if (count === 0) return;
+      const promotedParents = proposedNodes
+        .filter((n) => n.status === "done")
+        .map((n) => n.parent_id ?? null);
       const nextUndo = [
         ...undoStack,
         { graph: structuredClone(graph), layout: structuredClone(layout) },
@@ -1720,7 +2046,14 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           ...graph,
           updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
           nodes: graph.nodes.map((n) =>
-            n.proposed ? { ...n, proposed: false, proposal_note: null } : n
+            n.proposed
+              ? {
+                  ...n,
+                  proposed: false,
+                  staged: n.status !== "done",
+                  proposal_note: null,
+                }
+              : n
           ),
           edges: graph.edges.map((e) =>
             e.proposed ? { ...e, proposed: false, proposal_note: null } : e
@@ -1730,7 +2063,119 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         redoStack: [],
       });
       scheduleSaveGraph();
-      triggerToast(`Accepted ${count} proposal(s)`, "success");
+      void get().checkImplementation();
+      if (promotedParents.length > 0) {
+        void get().autoLayoutMainLayers(promotedParents, true);
+      }
+      triggerToast(`Accepted ${count} proposal(s) into Staging`, "success");
+    },
+
+    promoteNodeToMain: (id) => {
+      const { graph, layout, undoStack } = get();
+      if (!graph || !layout) return;
+      const target = graph.nodes.find((n) => n.id === id && (n.staged || n.proposed));
+      if (!target) return;
+      const nextUndo = [
+        ...undoStack,
+        { graph: structuredClone(graph), layout: structuredClone(layout) },
+      ].slice(-MAX_UNDO_HISTORY);
+      set({
+        graph: {
+          ...graph,
+          updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+          nodes: graph.nodes.map((n) =>
+            n.id === id
+              ? { ...n, proposed: false, staged: false, proposal_note: null }
+              : n
+          ),
+        },
+        undoStack: nextUndo,
+        redoStack: [],
+      });
+      scheduleSaveGraph();
+      void get().checkImplementation();
+      void get().autoLayoutMainLayers([target.parent_id ?? null], true);
+      triggerToast(`Promoted "${target.title}" to Main canvas`, "success");
+    },
+
+    promoteCodedNodes: () => {
+      const { graph, layout, implReport, undoStack } = get();
+      if (!graph || !layout) return 0;
+      const readyNodes = graph.nodes.filter(
+        (n) =>
+          n.staged &&
+          !n.proposed &&
+          (n.status === "done" || Boolean(implReport?.nodes[n.id]?.ready_to_promote))
+      );
+      if (readyNodes.length === 0) {
+        triggerToast("No staged nodes are ready (100% or done) yet", "info");
+        return 0;
+      }
+      const readyIds = new Set(readyNodes.map((n) => n.id));
+      const nextUndo = [
+        ...undoStack,
+        { graph: structuredClone(graph), layout: structuredClone(layout) },
+      ].slice(-MAX_UNDO_HISTORY);
+      set({
+        graph: {
+          ...graph,
+          updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+          nodes: graph.nodes.map((n) =>
+            readyIds.has(n.id)
+              ? { ...n, proposed: false, proposal_note: null, staged: false, status: "done" }
+              : n
+          ),
+        },
+        undoStack: nextUndo,
+        redoStack: [],
+      });
+      scheduleSaveGraph();
+      void get().checkImplementation();
+      void get().autoLayoutMainLayers(
+        readyNodes.map((n) => n.parent_id ?? null),
+        true
+      );
+      triggerToast(`Promoted ${readyNodes.length} coded node(s) to Main`, "success");
+      return readyNodes.length;
+    },
+
+    stageNodeToProposals: (id) => {
+      const { graph, layout, undoStack, currentParentId } = get();
+      if (!graph || !layout) return;
+      const target = graph.nodes.find((n) => n.id === id);
+      if (
+        !target ||
+        target.staged ||
+        target.proposed ||
+        target.kind === "sticky" ||
+        target.kind === "image"
+      ) {
+        return;
+      }
+      const nextUndo = [
+        ...undoStack,
+        { graph: structuredClone(graph), layout: structuredClone(layout) },
+      ].slice(-MAX_UNDO_HISTORY);
+      const resetParent =
+        currentParentId === id ||
+        (currentParentId !== null &&
+          collectDescendants(graph.nodes, id).has(currentParentId));
+      set({
+        graph: {
+          ...graph,
+          updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+          nodes: graph.nodes.map((n) =>
+            n.id === id ? { ...n, staged: true } : n
+          ),
+        },
+        ...(resetParent ? { currentParentId: null } : {}),
+        undoStack: nextUndo,
+        redoStack: [],
+      });
+      scheduleSaveGraph();
+      void get().checkImplementation();
+      void get().autoLayoutMainLayers([target.parent_id ?? null], true);
+      triggerToast(`Moved "${target.title}" to Proposals Staging`, "info");
     },
 
     rejectAllProposals: () => {
@@ -1895,78 +2340,226 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       scheduleSaveLayout();
     },
 
+    autoLayoutMainLayers: async (parentIds, includeUnified = true) => {
+      const { graph, layout, layoutDirection, viewMode, undoStack } = get();
+      if (!graph || !layout) return;
+
+      const myGen = ++autoLayoutGen;
+      const initialUndoLen = undoStack.length;
+      const initialUpdatedAt = graph.updated_at;
+
+      const mainNodes = graph.nodes.filter(isMainVisibleNode);
+      const mainIds = new Set(mainNodes.map((n) => n.id));
+      const mainEdges = graph.edges.filter(
+        (e) => mainIds.has(e.source) && mainIds.has(e.target)
+      );
+
+      const computedNodePositions: Record<string, { x: number; y: number }> = {};
+      const computedRoutes: Record<string, EdgeRoute> = {};
+      const clearedRouteIds = new Set<string>();
+      const clearedVisibleIds = new Set<string>();
+
+      const uniqueParents = [...new Set(parentIds.map((p) => p ?? null))];
+      for (const pid of uniqueParents) {
+        const layerNodes = mainNodes.filter(
+          (n) => (n.parent_id ?? null) === pid
+        );
+        if (layerNodes.length === 0) continue;
+
+        const visibleIds = new Set(layerNodes.map((n) => n.id));
+        const layoutEdges = buildLayerEdgesForElk(mainNodes, mainEdges, visibleIds);
+
+        const seedLayout: Record<string, NodeLayout> = { ...layout.nodes };
+        for (const [id, pos] of Object.entries(computedNodePositions)) {
+          const prev = seedLayout[id] ?? { x: pos.x, y: pos.y, width: 260, height: 136 };
+          seedLayout[id] = { ...prev, x: pos.x, y: pos.y };
+        }
+
+        try {
+          const elkResult = await computeElkLayout(
+            layerNodes,
+            layoutEdges,
+            layoutDirection,
+            seedLayout,
+            pid === null ? 60 : 112
+          );
+          for (const vid of visibleIds) clearedVisibleIds.add(vid);
+          for (const e of layoutEdges) clearedRouteIds.add(e.id);
+          for (const [id, pos] of Object.entries(elkResult.nodePositions)) {
+            computedNodePositions[id] = pos;
+          }
+          for (const [eid, route] of Object.entries(elkResult.edgeRoutes)) {
+            computedRoutes[eid] = route;
+          }
+        } catch {
+          const positions = computeFallbackGridLayout(
+            layerNodes,
+            layoutDirection,
+            pid === null ? 60 : 112,
+            undefined,
+            seedLayout
+          );
+          for (const [id, pos] of Object.entries(positions)) {
+            computedNodePositions[id] = pos;
+          }
+        }
+      }
+
+      if (myGen !== autoLayoutGen) return;
+
+      let nextUnifiedNodes: Record<string, NodeLayout> | undefined;
+      let nextUnifiedRoutes: Record<string, EdgeRoute> | undefined;
+
+      const hasUnified =
+        (layout.unified_nodes && Object.keys(layout.unified_nodes).length > 0) ||
+        viewMode === "unified";
+
+      if (includeUnified && hasUnified) {
+        const seeded: Record<string, NodeLayout> = {
+          ...layout.nodes,
+          ...(layout.unified_nodes ?? {}),
+        };
+        for (const [id, pos] of Object.entries(computedNodePositions)) {
+          const prev = seeded[id] ?? { x: pos.x, y: pos.y, width: 260, height: 136 };
+          seeded[id] = { ...prev, x: pos.x, y: pos.y };
+        }
+        try {
+          const elkResult = await computeElkHierarchicalLayout(
+            mainNodes,
+            mainEdges,
+            layoutDirection,
+            seeded
+          );
+          for (const [id, pos] of Object.entries(elkResult.nodePositions)) {
+            const prev = seeded[id] ?? {
+              x: pos.x,
+              y: pos.y,
+              width: 260,
+              height: 136,
+            };
+            seeded[id] = { ...prev, x: pos.x, y: pos.y };
+          }
+          nextUnifiedNodes = seeded;
+          nextUnifiedRoutes = elkResult.edgeRoutes;
+        } catch {
+          nextUnifiedNodes = seeded;
+        }
+      }
+
+      // Discard if superseded by another layout, an undo/redo, or another graph mutation
+      const stateNow = get();
+      if (
+        myGen !== autoLayoutGen ||
+        !stateNow.layout ||
+        stateNow.undoStack.length !== initialUndoLen ||
+        stateNow.graph?.updated_at !== initialUpdatedAt
+      ) {
+        return;
+      }
+
+      const freshLayout = stateNow.layout;
+      const mergedNodes = { ...freshLayout.nodes };
+      for (const [id, pos] of Object.entries(computedNodePositions)) {
+        const prev = mergedNodes[id] ?? {
+          x: pos.x,
+          y: pos.y,
+          width: 260,
+          height: 136,
+        };
+        mergedNodes[id] = { ...prev, x: pos.x, y: pos.y };
+      }
+
+      const mergedRoutes = { ...(freshLayout.edge_routes ?? {}) };
+      const mergedLabels = { ...(freshLayout.edge_labels ?? {}) };
+      for (const eid of clearedRouteIds) {
+        delete mergedRoutes[eid];
+        delete mergedLabels[eid];
+      }
+      for (const k of Object.keys(mergedRoutes)) {
+        if (k.startsWith("rollup-")) {
+          const [s, t] = k.slice("rollup-".length).split("->");
+          if (clearedVisibleIds.has(s) && clearedVisibleIds.has(t)) {
+            delete mergedRoutes[k];
+          }
+        }
+      }
+      for (const k of Object.keys(mergedLabels)) {
+        if (k.startsWith("rollup-")) {
+          const [s, t] = k.slice("rollup-".length).split("->");
+          if (clearedVisibleIds.has(s) && clearedVisibleIds.has(t)) {
+            delete mergedLabels[k];
+          }
+        }
+      }
+      for (const [eid, route] of Object.entries(computedRoutes)) {
+        mergedRoutes[eid] = route;
+      }
+
+      const mergedUnifiedNodes =
+        nextUnifiedNodes !== undefined
+          ? { ...(freshLayout.unified_nodes ?? {}), ...nextUnifiedNodes }
+          : undefined;
+      const mergedUnifiedLabels =
+        nextUnifiedRoutes !== undefined
+          ? Object.fromEntries(
+              Object.entries(freshLayout.unified_edge_labels ?? {}).filter(
+                ([eid]) => !(eid in nextUnifiedRoutes!)
+              )
+            )
+          : undefined;
+
+      set({
+        layout: {
+          ...freshLayout,
+          nodes: mergedNodes,
+          edge_routes: mergedRoutes,
+          edge_labels: mergedLabels,
+          ...(mergedUnifiedNodes !== undefined
+            ? { unified_nodes: mergedUnifiedNodes }
+            : {}),
+          ...(nextUnifiedRoutes !== undefined
+            ? { unified_edge_routes: nextUnifiedRoutes }
+            : {}),
+          ...(mergedUnifiedLabels !== undefined
+            ? { unified_edge_labels: mergedUnifiedLabels }
+            : {}),
+        },
+      });
+      scheduleSaveLayout();
+    },
+
     autoLayoutCurrentLayer: async (direction) => {
       const { graph, layout, currentParentId, viewMode, layoutDirection, undoStack } =
         get();
       if (!graph || !layout) return;
+
+      const dir = direction ?? layoutDirection;
+      if (viewMode === "proposals") {
+        set({ layoutDirection: dir });
+        triggerToast(`Proposals auto-layout set to ${dir}`, "info");
+        return;
+      }
+
+      const mainNodes = graph.nodes.filter(isMainVisibleNode);
+      const mainIds = new Set(mainNodes.map((n) => n.id));
+      const mainEdges = graph.edges.filter(
+        (e) => mainIds.has(e.source) && mainIds.has(e.target)
+      );
+
       const nextUndo = [
         ...undoStack,
         { graph: structuredClone(graph), layout: structuredClone(layout) },
       ].slice(-MAX_UNDO_HISTORY);
 
-      const dir = direction ?? layoutDirection;
-
       if (viewMode === "nested") {
-        const layerNodes = graph.nodes.filter(
+        const layerNodes = mainNodes.filter(
           (n) => (n.parent_id ?? null) === currentParentId
         );
         if (layerNodes.length === 0) return;
 
         const nextNodesLayout = { ...layout.nodes };
         const visibleIds = new Set(layerNodes.map((n) => n.id));
-        const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-        const findVisibleAncestor = (id: string): string | null => {
-          let cur: string | undefined | null = id;
-          const seen = new Set<string>();
-          while (cur && !seen.has(cur)) {
-            if (visibleIds.has(cur)) return cur;
-            seen.add(cur);
-            cur = byId.get(cur)?.parent_id;
-          }
-          return null;
-        };
-
-        const directEdgesInLayer = graph.edges.filter(
-          (e) => visibleIds.has(e.source) && visibleIds.has(e.target)
-        );
-        const directPairSet = new Set(
-          directEdgesInLayer.map((e) => `${e.source}->${e.target}`)
-        );
-        const rolledBuckets = new Map<
-          string,
-          { source: string; target: string; labels: string[]; kind: EdgeKind }
-        >();
-
-        for (const e of graph.edges) {
-          const src = findVisibleAncestor(e.source);
-          const dst = findVisibleAncestor(e.target);
-          if (!src || !dst || src === dst) continue;
-          const pk = `${src}->${dst}`;
-          if (directPairSet.has(pk)) continue;
-          const entry = rolledBuckets.get(pk) ?? {
-            source: src,
-            target: dst,
-            labels: [],
-            kind: e.kind,
-          };
-          if (e.label) entry.labels.push(e.label);
-          rolledBuckets.set(pk, entry);
-        }
-
-        // Use exact `rollup-${pk}` IDs so stored ELK routes match ArchitectureCanvas edge IDs
-        const rolledEdgesForElk: BloxdEdge[] = [...rolledBuckets.entries()].map(
-          ([pk, info]) => ({
-            id: `rollup-${pk}`,
-            source: info.source,
-            target: info.target,
-            label:
-              info.labels.length === 1
-                ? info.labels[0]
-                : `${info.labels.length || 1} links`,
-            kind: info.kind,
-          })
-        );
-        const layoutEdges: BloxdEdge[] = [...directEdgesInLayer, ...rolledEdgesForElk];
+        const layoutEdges = buildLayerEdgesForElk(mainNodes, mainEdges, visibleIds);
 
         // Clear routes & label overrides only for the current Nested layer
         const layerEdgeIds = new Set(layoutEdges.map((e) => e.id));
@@ -2043,8 +2636,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
         try {
           const elkResult = await computeElkHierarchicalLayout(
-            graph.nodes,
-            graph.edges,
+            mainNodes,
+            mainEdges,
             dir,
             nextUnifiedNodes
           );
@@ -2060,8 +2653,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           nextUnifiedRoutes = elkResult.edgeRoutes;
         } catch (err) {
           console.warn("ELK hierarchical layout failed, falling back:", err);
-          // Size-aware bottom-up fallback: children first, then measure containers, then place roots
-          const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+          const byId = new Map(mainNodes.map((n) => [n.id, n]));
           const depthOf = (id: string, seen = new Set<string>()): number => {
             if (seen.has(id)) return 0;
             seen.add(id);
@@ -2071,7 +2663,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
               : 0;
           };
           const groupsByParent = new Map<string | null, BloxdNode[]>();
-          for (const n of graph.nodes) {
+          for (const n of mainNodes) {
             const key = n.parent_id ?? null;
             const list = groupsByParent.get(key) ?? [];
             list.push(n);
@@ -2086,7 +2678,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
             const layerNodes = groupsByParent.get(parentKey) ?? [];
             const containerSizes =
               parentKey === null
-                ? computeUnifiedContainerSizes(graph.nodes, nextUnifiedNodes)
+                ? computeUnifiedContainerSizes(mainNodes, nextUnifiedNodes)
                 : undefined;
             const positions = computeFallbackGridLayout(
               layerNodes,
@@ -2128,7 +2720,12 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       const { graph, layout, layoutDirection } = get();
       if (!graph || !layout) return;
 
-      const layerNodes = graph.nodes.filter(
+      const mainNodes = graph.nodes.filter(isMainVisibleNode);
+      const mainIds = new Set(mainNodes.map((n) => n.id));
+      const mainEdges = graph.edges.filter(
+        (e) => mainIds.has(e.source) && mainIds.has(e.target)
+      );
+      const layerNodes = mainNodes.filter(
         (n) => (n.parent_id ?? null) === parentId
       );
       if (layerNodes.length === 0) return;
@@ -2137,61 +2734,19 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       if (missing.length === 0) return;
 
       const nextNodesLayout = { ...layout.nodes };
-      if (missing.length === layerNodes.length) {
-        const positions = computeFallbackGridLayout(
-          layerNodes,
-          layoutDirection,
-          parentId === null ? 60 : 112,
-          undefined,
-          nextNodesLayout
-        );
-        for (const [id, pos] of Object.entries(positions)) {
-          nextNodesLayout[id] = {
+      const positions = computeFallbackGridLayout(
+        layerNodes,
+        layoutDirection,
+        parentId === null ? 60 : 112,
+        undefined,
+        nextNodesLayout
+      );
+      for (const n of missing) {
+        const pos = positions[n.id];
+        if (pos) {
+          nextNodesLayout[n.id] = {
             x: pos.x,
             y: pos.y,
-            width: 260,
-            height: 136,
-          };
-        }
-
-        computeElkLayout(
-          layerNodes,
-          graph.edges,
-          layoutDirection,
-          nextNodesLayout,
-          parentId === null ? 60 : 112
-        )
-          .then((elkResult) => {
-            const curLayout = get().layout;
-            if (!curLayout) return;
-            const refined = { ...curLayout.nodes };
-            const refinedRoutes = { ...(curLayout.edge_routes ?? {}) };
-            for (const [id, pos] of Object.entries(elkResult.nodePositions)) {
-              const prev = refined[id] ?? { x: pos.x, y: pos.y, width: 260, height: 136 };
-              refined[id] = { ...prev, x: pos.x, y: pos.y };
-            }
-            for (const [eid, route] of Object.entries(elkResult.edgeRoutes)) {
-              refinedRoutes[eid] = route;
-            }
-            set({
-              layout: { ...curLayout, nodes: refined, edge_routes: refinedRoutes },
-            });
-            scheduleSaveLayout();
-          })
-          .catch(() => {
-            // Keep size-aware grid fallback silently
-          });
-      } else {
-        // Partial addition: place only missing nodes without disturbing existing positions.
-        for (const n of missing) {
-          const placedSiblings = layerNodes.filter((s) => nextNodesLayout[s.id]);
-          const slot = findFreeSlot(placedSiblings, {
-            ...layout,
-            nodes: nextNodesLayout,
-          });
-          nextNodesLayout[n.id] = {
-            x: slot.x,
-            y: slot.y,
             width: 260,
             height: 136,
           };
@@ -2205,35 +2760,47 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         },
       });
       scheduleSaveLayout();
+
+      const visibleIds = new Set(layerNodes.map((n) => n.id));
+      const layoutEdges = buildLayerEdgesForElk(mainNodes, mainEdges, visibleIds);
+      computeElkLayout(
+        layerNodes,
+        layoutEdges,
+        layoutDirection,
+        nextNodesLayout,
+        parentId === null ? 60 : 112
+      )
+        .then((elkResult) => {
+          const curLayout = get().layout;
+          if (!curLayout) return;
+          const refined = { ...curLayout.nodes };
+          const refinedRoutes = { ...(curLayout.edge_routes ?? {}) };
+          for (const [id, pos] of Object.entries(elkResult.nodePositions)) {
+            const prev = refined[id] ?? { x: pos.x, y: pos.y, width: 260, height: 136 };
+            refined[id] = { ...prev, x: pos.x, y: pos.y };
+          }
+          for (const [eid, route] of Object.entries(elkResult.edgeRoutes)) {
+            refinedRoutes[eid] = route;
+          }
+          set({
+            layout: { ...curLayout, nodes: refined, edge_routes: refinedRoutes },
+          });
+          scheduleSaveLayout();
+        })
+        .catch(() => {
+          // Keep grid fallback
+        });
     },
 
     ensureUnifiedMissingNodes: () => {
       const { graph, layout } = get();
       if (!graph || !layout) return;
       const existing = layout.unified_nodes ?? {};
-      const missing = graph.nodes.filter((n) => !existing[n.id]);
+      const mainNodes = graph.nodes.filter(isMainVisibleNode);
+      const missing = mainNodes.filter((n) => !existing[n.id]);
       if (missing.length === 0) return;
 
-      const nextUnified = { ...existing };
-      for (const n of missing) {
-        const siblings = graph.nodes.filter(
-          (s) => (s.parent_id ?? null) === (n.parent_id ?? null) && nextUnified[s.id]
-        );
-        const slot = findFreeSlot(siblings, { ...layout, nodes: nextUnified });
-        nextUnified[n.id] = {
-          x: slot.x,
-          y: n.parent_id ? Math.max(112, slot.y) : slot.y,
-          width: 260,
-          height: 136,
-        };
-      }
-      set({
-        layout: {
-          ...layout,
-          unified_nodes: nextUnified,
-        },
-      });
-      scheduleSaveLayout();
+      void get().autoLayoutMainLayers([], true);
     },
 
     copyNodeContext: async (nodeId) => {

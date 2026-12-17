@@ -3,6 +3,7 @@ import { Handle, NodeProps, NodeResizer, Position } from "@xyflow/react";
 import {
   BloxdNode as BloxdNodeModel,
   ChecklistProgress,
+  NodeImplStatus,
   NodeKind,
   Status,
 } from "../bindings";
@@ -30,8 +31,10 @@ export interface BloxdFlowNodeData extends Record<string, unknown> {
   childCount: number;
   doneCount: number;
   checklist?: ChecklistProgress;
+  implStatus?: NodeImplStatus;
   driftCount?: number;
   isGroupContainer?: boolean;
+  isAnchor?: boolean;
   activeAgent?: { agent: string; message?: string | null } | null;
   cliWorking?: string | null;
   externalIn?: ExternalEdgeRef[];
@@ -44,6 +47,8 @@ export interface BloxdFlowNodeData extends Record<string, unknown> {
   ) => void;
   onAcceptProposal?: (nodeId: string) => void;
   onRejectProposal?: (nodeId: string) => void;
+  onPromoteStaged?: (nodeId: string) => void;
+  onRunStagedCli?: (nodeId: string) => void;
 }
 
 const STATUS_STYLES: Record<
@@ -124,8 +129,10 @@ export const BloxdNode = memo(function BloxdNode({
     childCount,
     doneCount,
     checklist,
+    implStatus,
     driftCount = 0,
     isGroupContainer,
+    isAnchor = false,
     activeAgent,
     cliWorking,
     externalIn = [],
@@ -135,6 +142,8 @@ export const BloxdNode = memo(function BloxdNode({
     onResizeNode,
     onAcceptProposal,
     onRejectProposal,
+    onPromoteStaged,
+    onRunStagedCli,
   } = data as BloxdFlowNodeData;
   const statusStyle = STATUS_STYLES[model.status] ?? STATUS_STYLES.planned;
   const kindStyle = KIND_STYLES[model.kind] ?? KIND_STYLES.module;
@@ -185,13 +194,15 @@ export const BloxdNode = memo(function BloxdNode({
   const activeList = popoverKind === "in" ? externalIn : externalOut;
   const constraintCount = model.constraints?.length ?? 0;
   const isProposed = Boolean(model.proposed);
+  const isStaged = !isProposed && Boolean(model.staged);
+  const implPct = implStatus?.percent ?? (model.status === "done" ? 100 : 0);
 
   return (
     <div className="group relative h-full w-full">
       <NodeResizer
         minWidth={200}
         minHeight={100}
-        isVisible={selected}
+        isVisible={selected && !isAnchor}
         lineClassName="!border-blue-500/60"
         handleClassName="!h-2.5 !w-2.5 !rounded-xs !border !border-slate-950 !bg-blue-400"
         onResizeEnd={(_, params) =>
@@ -214,8 +225,12 @@ export const BloxdNode = memo(function BloxdNode({
         className={`relative flex h-full w-full min-w-0 flex-col overflow-hidden rounded-xl border shadow-lg transition ${
           isInlineEditing ? "p-2.5 ring-2 ring-blue-400" : "p-3"
         } ${
-          isProposed
+          isAnchor
+            ? "border-slate-700/70 bg-slate-950/75 opacity-75"
+            : isProposed
             ? "border-dashed border-sky-400/75 bg-slate-900/60 opacity-85 backdrop-blur-sm"
+            : isStaged
+            ? "border-dashed border-violet-400/70 bg-slate-900/85"
             : activeAgent
             ? "border-emerald-400/90 bg-slate-900/95 ring-2 ring-emerald-400/35"
             : cliWorking
@@ -228,8 +243,12 @@ export const BloxdNode = memo(function BloxdNode({
         {/* Kind color accent strip */}
         <div
           className={`absolute inset-x-0 top-0 h-0.5 ${
-            isProposed
+            isAnchor
+              ? "bg-slate-600/60"
+              : isProposed
               ? "bg-sky-400/70"
+              : isStaged
+              ? "bg-violet-400/80"
               : activeAgent
               ? "bg-emerald-400"
               : cliWorking
@@ -360,12 +379,29 @@ export const BloxdNode = memo(function BloxdNode({
             >
               {model.kind.replace("_", " ")}
             </span>
+            {isAnchor && (
+              <span className="shrink-0 rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-slate-400">
+                IN MAIN
+              </span>
+            )}
             {isProposed && (
               <span
                 title={model.proposal_note ?? "Proposed by AI agent"}
                 className="shrink-0 rounded border border-dashed border-sky-400/60 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-sky-300"
               >
                 PROPOSED
+              </span>
+            )}
+            {isStaged && (
+              <span
+                title={`Accepted into Staging — ${implPct}% coded`}
+                className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider ${
+                  implStatus?.ready_to_promote
+                    ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300"
+                    : "border-violet-400/60 bg-violet-500/15 text-violet-200"
+                }`}
+              >
+                {implPct}% CODED
               </span>
             )}
             {driftCount > 0 && (
@@ -388,7 +424,7 @@ export const BloxdNode = memo(function BloxdNode({
                   e.stopPropagation();
                   onAcceptProposal?.(model.id);
                 }}
-                title="Accept proposed node"
+                title="Accept proposed node into Staging"
                 className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-emerald-500/50 bg-emerald-500/20 text-[11px] font-bold text-emerald-300 transition hover:bg-emerald-500/40"
               >
                 ✓
@@ -404,6 +440,38 @@ export const BloxdNode = memo(function BloxdNode({
               >
                 ✕
               </button>
+            </div>
+          ) : isStaged && !isAnchor ? (
+            <div
+              className="nodrag nopan flex shrink-0 items-center gap-1"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              {onRunStagedCli && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRunStagedCli(model.id);
+                  }}
+                  title="Implement this staged node via AI CLI"
+                  className="inline-flex h-5 cursor-pointer items-center rounded border border-sky-500/40 bg-sky-500/15 px-1.5 text-[10px] font-medium text-sky-200 transition hover:bg-sky-500/30"
+                >
+                  ▶ Code
+                </button>
+              )}
+              {onPromoteStaged && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPromoteStaged(model.id);
+                  }}
+                  title="Promote node onto Main canvas"
+                  className="inline-flex h-5 cursor-pointer items-center rounded border border-emerald-500/45 bg-emerald-500/15 px-1.5 text-[10px] font-medium text-emerald-200 transition hover:bg-emerald-500/35"
+                >
+                  ↑ Main
+                </button>
+              )}
             </div>
           ) : (
             <span className="flex shrink-0 items-center gap-1.5 text-[10px] text-slate-400">
@@ -449,6 +517,34 @@ export const BloxdNode = memo(function BloxdNode({
                 {model.summary}
               </p>
             )
+          )}
+          {isStaged && (
+            <div className="mt-1.5 space-y-0.5">
+              <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    implPct >= 100
+                      ? "bg-emerald-400"
+                      : implPct >= 40
+                      ? "bg-amber-400"
+                      : "bg-violet-400"
+                  }`}
+                  style={{ width: `${Math.max(4, Math.min(100, implPct))}%` }}
+                />
+              </div>
+              {implStatus && (
+                <div className="truncate font-mono text-[9px] text-slate-400">
+                  {implStatus.matched_files.length > 0
+                    ? `${implStatus.matched_files.length} file(s) · ${implStatus.loc} LOC`
+                    : implStatus.missing_patterns.length > 0
+                    ? `${implStatus.missing_patterns.length} file(s) missing`
+                    : "Uncoded yet"}
+                  {implStatus.checklist_total > 0
+                    ? ` · ${implStatus.checklist_done}/${implStatus.checklist_total} tasks`
+                    : ""}
+                </div>
+              )}
+            </div>
           )}
         </div>
 

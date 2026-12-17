@@ -25,6 +25,7 @@ export interface BloxdNode {
   constraints?: string[];
   synced_commit?: string | null;
   proposed?: boolean;
+  staged?: boolean;
   proposal_note?: string | null;
   asset_path?: string | null;
   sticky_color?: string | null;
@@ -102,6 +103,21 @@ export interface DriftReport {
   head_commit: string | null;
   is_git_repo: boolean;
   drifted: Record<string, string[]>;
+}
+
+export interface NodeImplStatus {
+  node_id: string;
+  percent: number;
+  matched_files: string[];
+  missing_patterns: string[];
+  loc: number;
+  checklist_done: number;
+  checklist_total: number;
+  ready_to_promote: boolean;
+}
+
+export interface ImplCheckReport {
+  nodes: Record<string, NodeImplStatus>;
 }
 
 export interface ActivityEntry {
@@ -189,6 +205,9 @@ export const commands = {
   },
   async checkGitDrift(): Promise<DriftReport> {
     return invoke<DriftReport>("check_git_drift");
+  },
+  async checkImplementation(): Promise<ImplCheckReport> {
+    return invoke<ImplCheckReport>("check_implementation");
   },
   async markNodesSynced(nodeIds: string[]): Promise<string | null> {
     return invoke<string | null>("mark_nodes_synced", { nodeIds });

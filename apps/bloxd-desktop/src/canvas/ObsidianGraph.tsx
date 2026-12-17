@@ -12,7 +12,7 @@ import {
   SimulationNodeDatum,
 } from "d3-force";
 import { BloxdNode, NodeKind, Status } from "../bindings";
-import { useProjectStore } from "../store/useProjectStore";
+import { isMainVisibleNode, useProjectStore } from "../store/useProjectStore";
 
 interface SimNode extends SimulationNodeDatum {
   id: string;
@@ -153,21 +153,27 @@ export function ObsidianGraph() {
       }
     }
 
+    const mainNodes = graph.nodes.filter(isMainVisibleNode);
+    const mainIds = new Set(mainNodes.map((n) => n.id));
+    const mainEdges = graph.edges.filter(
+      (e) => mainIds.has(e.source) && mainIds.has(e.target)
+    );
+
     const degreeMap = new Map<string, number>();
-    for (const e of graph.edges) {
+    for (const e of mainEdges) {
       degreeMap.set(e.source, (degreeMap.get(e.source) ?? 0) + 1);
       degreeMap.set(e.target, (degreeMap.get(e.target) ?? 0) + 1);
     }
-    for (const n of graph.nodes) {
-      if (n.parent_id) {
+    for (const n of mainNodes) {
+      if (n.parent_id && mainIds.has(n.parent_id)) {
         degreeMap.set(n.parent_id, (degreeMap.get(n.parent_id) ?? 0) + 1);
       }
     }
 
-    const simNodes: SimNode[] = graph.nodes.map((n, idx) => {
+    const simNodes: SimNode[] = mainNodes.map((n, idx) => {
       const degree = degreeMap.get(n.id) ?? 0;
       const old = prevPos.get(n.id);
-      const angle = (idx / Math.max(1, graph.nodes.length)) * Math.PI * 2;
+      const angle = (idx / Math.max(1, mainNodes.length)) * Math.PI * 2;
       return {
         id: n.id,
         model: n,
@@ -190,7 +196,7 @@ export function ObsidianGraph() {
       neighborMap.get(b)!.add(a);
     };
 
-    for (const e of graph.edges) {
+    for (const e of mainEdges) {
       if (nodeIds.has(e.source) && nodeIds.has(e.target)) {
         simLinks.push({
           source: e.source,
@@ -203,7 +209,7 @@ export function ObsidianGraph() {
     }
 
     if (showHierarchy) {
-      for (const n of graph.nodes) {
+      for (const n of mainNodes) {
         if (n.parent_id && nodeIds.has(n.parent_id)) {
           simLinks.push({
             source: n.parent_id,

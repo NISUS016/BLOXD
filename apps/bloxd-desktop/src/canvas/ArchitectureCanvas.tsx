@@ -25,7 +25,7 @@ import { BloxdNode as BloxdNodeModel, EdgeKind, Status } from "../bindings";
 import { ActivityFeed, isFocusRecent } from "../components/ActivityFeed";
 import { RadialIcons } from "../components/RadialIcons";
 import { RadialMenu, RadialMenuItem } from "../components/RadialMenu";
-import { useProjectStore, WireStyle } from "../store/useProjectStore";
+import { isMainVisibleNode, useProjectStore, WireStyle } from "../store/useProjectStore";
 import { BloxdEdge } from "./BloxdEdge";
 import {
   BloxdFlowNodeData,
@@ -302,6 +302,7 @@ function CanvasInner() {
     crystallizeMoodboard,
     addImageNode,
     updateNode,
+    stageNodeToProposals,
     duplicateNode,
     deleteNode,
     deleteNodes,
@@ -313,8 +314,6 @@ function CanvasInner() {
     rejectNodeProposal,
     acceptEdgeProposal,
     rejectEdgeProposal,
-    acceptAllProposals,
-    rejectAllProposals,
     updateNodeLayout,
     updateViewport,
     ensureLayerLayout,
@@ -500,11 +499,12 @@ function CanvasInner() {
 
   useEffect(() => {
     if (!graph || !layoutNodesMap) return;
+    const mainNodes = graph.nodes.filter(isMainVisibleNode);
     if (viewMode === "nested") {
       ensureLayerLayout(currentParentId);
     } else {
       const parentKeys = new Set<string | null>([null]);
-      for (const n of graph.nodes) {
+      for (const n of mainNodes) {
         parentKeys.add(n.parent_id ?? null);
       }
       for (const key of parentKeys) {
@@ -518,6 +518,7 @@ function CanvasInner() {
     const stats = new Map<string, { total: number; done: number }>();
     if (!graph) return stats;
     for (const n of graph.nodes) {
+      if (!isMainVisibleNode(n)) continue;
       if (n.parent_id) {
         const entry = stats.get(n.parent_id) ?? { total: 0, done: 0 };
         entry.total += 1;
@@ -536,6 +537,12 @@ function CanvasInner() {
       return;
     }
 
+    const mainNodes = graph.nodes.filter(isMainVisibleNode);
+    const mainIds = new Set(mainNodes.map((n) => n.id));
+    const mainEdges = graph.edges.filter(
+      (e) => mainIds.has(e.source) && mainIds.has(e.target)
+    );
+
     const applyWithPreservedSelection = (nextNodes: Node[]) => {
       setRfNodes((prev) => {
         const selectedSet = new Set(
@@ -551,11 +558,11 @@ function CanvasInner() {
     };
 
     if (viewMode === "nested") {
-      const visible = graph.nodes.filter(
+      const visible = mainNodes.filter(
         (n) => (n.parent_id ?? null) === currentParentId
       );
       const visibleIds = new Set(visible.map((n) => n.id));
-      const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+      const byId = new Map(mainNodes.map((n) => [n.id, n]));
 
       const nextNodes: Node[] = visible.map((n, index) => {
         const saved = layoutNodesMap[n.id];
@@ -564,7 +571,7 @@ function CanvasInner() {
         const externalIn: ExternalEdgeRef[] = [];
         const externalOut: ExternalEdgeRef[] = [];
 
-        for (const e of graph.edges) {
+        for (const e of mainEdges) {
           if (e.target === n.id && !visibleIds.has(e.source)) {
             const src = byId.get(e.source);
             if (src) {
@@ -648,16 +655,16 @@ function CanvasInner() {
       });
       applyWithPreservedSelection(nextNodes);
     } else {
-      const ordered = topologicalSortNodes(graph.nodes);
+      const ordered = topologicalSortNodes(mainNodes);
       const hasChildren = new Set(
-        graph.nodes.map((n) => n.parent_id).filter(Boolean) as string[]
+        mainNodes.map((n) => n.parent_id).filter(Boolean) as string[]
       );
       const effectiveUnifiedNodes: Record<string, typeof layoutNodesMap[string]> = {
         ...layoutNodesMap,
         ...(layoutUnifiedNodesMap ?? {}),
       };
       const containerSizes = computeUnifiedContainerSizes(
-        graph.nodes,
+        mainNodes,
         effectiveUnifiedNodes
       );
 
@@ -747,13 +754,14 @@ function CanvasInner() {
   }, [graph, layout, layerKey, setViewport, fitView]);
 
   // In Unified mode: run full ELK once only when unified_nodes is completely empty;
-  // otherwise place newly added/proposed nodes incrementally without disturbing manual tweaks.
+  // otherwise place newly added nodes incrementally without disturbing manual tweaks.
   const lastUnifiedLayoutProjectRef = useRef<string | null>(null);
   useEffect(() => {
     if (!graph || !layoutNodesMap || viewMode !== "unified") return;
+    const mainNodes = graph.nodes.filter(isMainVisibleNode);
     const unifiedNodes = layoutUnifiedNodesMap ?? {};
     const unifiedCount = Object.keys(unifiedNodes).length;
-    const hasAllNodes = graph.nodes.every((n) => Boolean(unifiedNodes[n.id]));
+    const hasAllNodes = mainNodes.every((n) => Boolean(unifiedNodes[n.id]));
     if (hasAllNodes) return;
 
     if (unifiedCount > 0) {
@@ -761,7 +769,7 @@ function CanvasInner() {
       return;
     }
 
-    const key = `${graph.project}:${graph.nodes.length}`;
+    const key = `${graph.project}:${mainNodes.length}`;
     if (lastUnifiedLayoutProjectRef.current === key) return;
     lastUnifiedLayoutProjectRef.current = key;
     useProjectStore.getState().autoLayoutCurrentLayer();
@@ -969,13 +977,19 @@ function CanvasInner() {
       proposalNote?: string | null;
     }
 
+    const mainNodes = graph.nodes.filter(isMainVisibleNode);
+    const mainIds = new Set(mainNodes.map((n) => n.id));
+    const mainEdges = graph.edges.filter(
+      (e) => mainIds.has(e.source) && mainIds.has(e.target)
+    );
+
     const activeEdgeLabels =
       viewMode === "unified" ? layout?.unified_edge_labels : layout?.edge_labels;
     const activeEdgeRoutes =
       viewMode === "unified" ? layout?.unified_edge_routes : layout?.edge_routes;
 
     const pendingSpecs: PendingEdgeSpec[] = [];
-    const rawDirect = graph.edges.filter(
+    const rawDirect = mainEdges.filter(
       (e) => visibleIds.has(e.source) && visibleIds.has(e.target)
     );
     const directPairSet = new Set(rawDirect.map((e) => `${e.source}->${e.target}`));
@@ -1024,7 +1038,7 @@ function CanvasInner() {
     }
 
     if (viewMode === "nested") {
-      const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+      const byId = new Map(mainNodes.map((n) => [n.id, n]));
       const findVisibleAncestor = (id: string): string | null => {
         let cur: string | undefined | null = id;
         const seen = new Set<string>();
@@ -1041,7 +1055,7 @@ function CanvasInner() {
         { source: string; target: string; labels: string[]; kinds: string[] }
       >();
 
-      for (const e of graph.edges) {
+      for (const e of mainEdges) {
         const srcVis = findVisibleAncestor(e.source);
         const dstVis = findVisibleAncestor(e.target);
         if (!srcVis || !dstVis || srcVis === dstVis) continue;
@@ -1766,7 +1780,7 @@ function CanvasInner() {
               label: "Crystallize",
               icon: RadialIcons.sparkle,
               tone: "accent",
-              onSelect: () => void crystallizeMoodboard("cli"),
+              onSelect: () => void crystallizeMoodboard("cli", [n.id]),
             },
             {
               id: "queue",
@@ -1845,6 +1859,12 @@ function CanvasInner() {
             icon: RadialIcons.terminal,
             tone: "success",
             onSelect: () => void runNodesInCli([n.id]),
+          },
+          {
+            id: "stage",
+            label: "To Proposals",
+            icon: RadialIcons.layer,
+            onSelect: () => stageNodeToProposals(n.id),
           },
           {
             id: "duplicate",
@@ -2019,6 +2039,7 @@ function CanvasInner() {
     copyNodeContext,
     rejectNodeProposal,
     updateNode,
+    stageNodeToProposals,
     duplicateNode,
     deleteNode,
     setCurrentParentId,
@@ -2032,10 +2053,6 @@ function CanvasInner() {
   ]);
 
   if (!graph) return null;
-
-  const proposalCount =
-    graph.nodes.filter((n) => n.proposed).length +
-    graph.edges.filter((e) => e.proposed).length;
 
   return (
     <div
@@ -2125,9 +2142,7 @@ function CanvasInner() {
     >
       {Object.values(activeCliJobs).length > 0 && (
         <div
-          className={`pointer-events-auto absolute left-1/2 z-30 flex max-w-[min(92vw,680px)] -translate-x-1/2 flex-col gap-1.5 ${
-            proposalCount > 0 ? "top-12" : "top-3"
-          }`}
+          className="pointer-events-auto absolute left-1/2 top-3 z-30 flex max-w-[min(92vw,680px)] -translate-x-1/2 flex-col gap-1.5"
         >
           {Object.values(activeCliJobs).map((job) => (
             <div
@@ -2153,28 +2168,6 @@ function CanvasInner() {
               </button>
             </div>
           ))}
-        </div>
-      )}
-      {proposalCount > 0 && (
-        <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-sky-400/50 bg-slate-900/95 px-3.5 py-1.5 text-xs shadow-2xl backdrop-blur-md">
-          <span className="font-medium text-sky-200">
-            {proposalCount} proposal{proposalCount === 1 ? "" : "s"}
-          </span>
-          <span className="h-3.5 w-px bg-slate-700" />
-          <button
-            type="button"
-            onClick={() => acceptAllProposals()}
-            className="cursor-pointer rounded-full bg-emerald-600/90 px-2.5 py-0.5 text-[11px] font-medium text-white transition hover:bg-emerald-500"
-          >
-            Accept All
-          </button>
-          <button
-            type="button"
-            onClick={() => rejectAllProposals()}
-            className="cursor-pointer rounded-full border border-rose-500/40 bg-rose-950/60 px-2.5 py-0.5 text-[11px] font-medium text-rose-200 transition hover:bg-rose-900/80"
-          >
-            Reject All
-          </button>
         </div>
       )}
       <ReactFlow

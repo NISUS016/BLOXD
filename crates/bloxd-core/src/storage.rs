@@ -1,5 +1,5 @@
 use crate::agents_md::generate_agents_md;
-use crate::model::{ChecklistProgress, Graph, Layout, NodeLayout, ProjectSnapshot};
+use crate::model::{ChecklistProgress, Graph, Layout, NodeLayout, ProjectSnapshot, Status};
 use crate::presence::ensure_bloxd_gitignore;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::collections::BTreeMap;
@@ -124,10 +124,29 @@ pub fn init_or_open_project(project_dir: &Path) -> Result<ProjectSnapshot, Bloxd
     })
 }
 
-/// Loads `.bloxd/graph.yaml` from `project_dir`.
+/// Loads `.bloxd/graph.yaml` from `project_dir`, normalizing missing edge IDs.
 pub fn load_graph(project_dir: &Path) -> Result<Graph, BloxdError> {
     let raw = fs::read_to_string(bloxd_dir(project_dir).join(GRAPH_FILE))?;
-    Ok(serde_yaml::from_str(&raw)?)
+    let mut graph: Graph = serde_yaml::from_str(&raw)?;
+    let mut used_ids: std::collections::HashSet<String> = graph
+        .edges
+        .iter()
+        .filter(|e| !e.id.trim().is_empty())
+        .map(|e| e.id.clone())
+        .collect();
+    for edge in &mut graph.edges {
+        if edge.id.trim().is_empty() {
+            let base = format!("e-{}-{}", edge.source, edge.target);
+            let mut candidate = base.clone();
+            let mut n = 2usize;
+            while !used_ids.insert(candidate.clone()) {
+                candidate = format!("{base}-{n}");
+                n += 1;
+            }
+            edge.id = candidate;
+        }
+    }
+    Ok(graph)
 }
 
 /// Atomically writes `graph` to `.bloxd/graph.yaml`.
@@ -300,11 +319,14 @@ fn collect_descendant_ids(graph: &Graph, root_id: &str) -> std::collections::Has
     set
 }
 
-/// Accepts a single proposed node (`proposed = false`, clears `proposal_note`).
+/// Accepts a single proposed node (`proposed = false`, clears `proposal_note`, moves into `staged = true` unless already `done`).
 pub fn accept_node_proposal(graph: &mut Graph, node_id: &str) -> bool {
     if let Some(node) = graph.nodes.iter_mut().find(|n| n.id == node_id && n.proposed) {
         node.proposed = false;
         node.proposal_note = None;
+        if node.status != Status::Done {
+            node.staged = true;
+        }
         return true;
     }
     false
@@ -364,13 +386,16 @@ pub fn reject_edge_proposal(
     true
 }
 
-/// Accepts all proposed nodes and edges in `graph`, returning the number promoted.
+/// Accepts all proposed nodes and edges in `graph`, staging non-done nodes until coded, returning the number promoted.
 pub fn accept_all_proposals(graph: &mut Graph) -> usize {
     let mut count = 0;
     for n in &mut graph.nodes {
         if n.proposed {
             n.proposed = false;
             n.proposal_note = None;
+            if n.status != Status::Done {
+                n.staged = true;
+            }
             count += 1;
         }
     }
@@ -378,6 +403,26 @@ pub fn accept_all_proposals(graph: &mut Graph) -> usize {
         if e.proposed {
             e.proposed = false;
             e.proposal_note = None;
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Promotes coded staged nodes onto the main graph (`staged = false`).
+/// If `node_ids` is `None`, promotes all `staged` nodes whose status is `Status::Done`.
+pub fn promote_coded_nodes(graph: &mut Graph, node_ids: Option<&[String]>) -> usize {
+    let mut count = 0;
+    for n in &mut graph.nodes {
+        if !n.staged {
+            continue;
+        }
+        let should_promote = match node_ids {
+            Some(ids) => ids.iter().any(|id| id == &n.id),
+            None => n.status == Status::Done,
+        };
+        if should_promote {
+            n.staged = false;
             count += 1;
         }
     }

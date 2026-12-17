@@ -17,8 +17,9 @@ fn run_git(project_dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn normalize_path(p: &str) -> String {
-    p.trim().trim_matches('"').replace('\\', "/")
+pub(crate) fn normalize_path(p: &str) -> String {
+    let replaced = p.trim().trim_matches('"').replace('\\', "/");
+    replaced.trim_start_matches("./").to_string()
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {
@@ -46,7 +47,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     dp[p_chars.len()][t_chars.len()]
 }
 
-fn path_matches_pattern(changed_file: &str, linked_pattern: &str) -> bool {
+pub(crate) fn path_matches_pattern(changed_file: &str, linked_pattern: &str) -> bool {
     let file = normalize_path(changed_file);
     let pat = normalize_path(linked_pattern);
     if pat.is_empty() {

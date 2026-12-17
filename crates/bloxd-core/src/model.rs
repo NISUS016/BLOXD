@@ -43,6 +43,7 @@ impl Default for Status {
 #[serde(rename_all = "snake_case")]
 pub enum EdgeKind {
     DataFlow,
+    #[serde(alias = "uses", alias = "imports", alias = "calls")]
     Dependency,
     Sequence,
     Triggers,
@@ -81,6 +82,8 @@ pub struct Node {
     pub synced_commit: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub proposed: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub staged: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,8 +95,11 @@ pub struct Node {
 /// A directed edge connecting two nodes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Edge {
+    #[serde(default)]
     pub id: String,
+    #[serde(default, alias = "from")]
     pub source: String,
+    #[serde(default, alias = "to")]
     pub target: String,
     #[serde(default)]
     pub label: Option<String>,
@@ -233,6 +239,25 @@ pub struct DriftReport {
     pub head_commit: Option<String>,
     pub is_git_repo: bool,
     pub drifted: BTreeMap<String, Vec<String>>,
+}
+
+/// Zero-token implementation completeness metrics for a single staged/planned node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub struct NodeImplStatus {
+    pub node_id: String,
+    pub percent: u8,
+    pub matched_files: Vec<String>,
+    pub missing_patterns: Vec<String>,
+    pub loc: u32,
+    pub checklist_done: u32,
+    pub checklist_total: u32,
+    pub ready_to_promote: bool,
+}
+
+/// Implementation progress scan across staged, proposed, and planned nodes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub struct ImplCheckReport {
+    pub nodes: BTreeMap<String, NodeImplStatus>,
 }
 
 /// Combined project state returned when opening or initializing a `.bloxd/` directory.

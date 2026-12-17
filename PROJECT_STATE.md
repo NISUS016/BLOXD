@@ -37,23 +37,24 @@
   - **Phase 2 — Live Agent Presence & Activity Feed (`3cbf861`):** Ephemeral `.bloxd/.agent-state.json` (gitignored via `.bloxd/.gitignore`), typed `WatchKind` watcher channels (`bloxd://agent-state-updated`), `set_active_focus` & `log_activity` MCP tools, 5-min auto-fading pulsing node badge, and collapsible `ActivityFeed`.
   - **Phase 3 — Direct Task Dispatch & Agent Queue (`3cbf861`):** `.bloxd/queue.yaml`, `get_next_task`/`claim_task`/`complete_task` MCP tools (`15` tools total), `bloxd://queue-updated` watcher event, `QueueDrawer` + temp-file Windows CLI runner, and `Queue Task` / `Run in CLI` controls.
   - **Phase 4 — Moodboard Nodes & Crystallize (`3cbf861`):** `sticky` / `image` nodes, path-safe `.bloxd/assets/` read/write (base64 `data:` URIs), `MoodboardNode` (`+ Sticky`, 5 swatches, `Ctrl+V`/drop images), and `crystallize_moodboard` MCP prompt / `bloxd prompt crystallize` / Toolbar `Crystallize` popover.
-- **v0.4 UX Polish, Radial Menu, Background Multi-CLI Runner & MCP Shadow Shim (`0439e10`, `e5dede2`, + morning fixes):**
-  - **Compact Toolbar & Save Indicator:** Hover title shows full project path + 1-click Copy; multi-state colored floppy SVG save indicator (`saved` / `unsaved` / `saving` / `error` / `synced`) with hover dialog + `Ctrl+S` immediate flush; unclipped `Open` button.
-  - **Expanded Mouse, Placement & Cursors:** Context-aware right-click `RadialMenu` (`Pane`, `Node`, `Selection`, `Edge`), cursor-attached click-to-place ghost + inline card editing (`+ Node` / `+ Sticky` from Toolbar & Radial Menu), and action-locked cursors across canvas, handles, resizers, edges, and Graph view.
-  - **Streaming Headless CLI Dispatch & Cross-CLI Compatibility:** `detect_available_clis` scans `PATH` (`OpenCode`, `Antigravity CLI`/`Terminal`, `Claude Code`, `Codex`, `Gemini`, `Aider`), streams live `bloxd://cli-job-updated` progress (`CREATE_NO_WINDOW` piped runner, floating `AI Working` pill + timer + Stop button + node pulse badge), fixes `agy --mode=auto -p="..."`, targets selected moodboard items (`N selected`), and supports both MCP and non-MCP `.bloxd/graph.yaml` writes.
+- **v0.4 UX Polish, Radial Menu, Background Multi-CLI Runner & Proposals Staging (`0439e10`, `d76f61a`, + Proposals Staging):**
+  - **Compact Toolbar & Topbar View Strip:** Hover title shows full project path + 1-click Copy; colored floppy SVG save indicator + `Ctrl+S`; `[←] [→] Root / …` navigation bar now hosts `[ Nested | Unified | Graph | Proposals (N) ]` tabs (`Breadcrumbs.tsx`).
+  - **Expanded Mouse, Placement & Cursors:** Context-aware right-click `RadialMenu` (`Pane`, `Node`, `Selection`, `Edge`, `To Proposals`), cursor-attached click-to-place ghost + inline editing, and action-locked cursors across Canvas and Graph views.
+  - **Isolated `Proposals` & Staging Tab Until Coded:** `proposed: true` ghosts and accepted uncoded items (`staged: true`) live cleanly inside `ProposalsCanvas` with `IN MAIN` 1-hop anchors and ephemeral ELK layout (`Main` views & `layout.json` stay untouched until `status: done` / **Promote Coded**).
+  - **Implementation Checks & Automatic ELK Layout:** Zero-token `check_implementation` (`impl_check.rs`: `linked_files`, LOC, backtick clues, checklists → `0%–100%`) + `Deep Verify (AI)` audit; topology-driven `autoLayoutMainLayers` with async generation/undo guards.
+  - **Streaming Headless Multi-CLI Runner:** `detect_available_clis` scans `PATH` (`OpenCode`, `OpenCode (DeepSeek v4.1 Free)` using `--standalone --archived`, `Antigravity CLI`/`Terminal`, `Claude`, `Codex`, `Gemini`, `Aider`), streams `bloxd://cli-job-updated`, targets selected moodboard items, and tolerates YAML `from`/`to`/`uses` aliases.
 
 ## 4. Recent Fixes & Current Repo Delta
 
-- **Latest HEAD base:** `e5dede2`, adding live-verified navigation, zoom/spacing, streaming runner, and multi-CLI Crystallize fixes (`pnpm build` — 86 modules, `cargo test --workspace` — 13 tests, `cargo build -p bloxd-desktop` passing).
-- **Canvas Navigation, Layering & Zoom:** Fixed middle-mouse panning across cards/containers and stopped false Inspector opens (`onAuxClickCapture`); prevented container selection from hiding edges (`elevateNodesOnSelect={false}` + explicit z-index layers); tightened ELK spacing/label reservation (`layout.ts`); widened zoom range (`minZoom={0.04}` / `maxZoom={6}` on Canvas, `0.05..6` on Graph view).
-- **Canvas State & Watcher Fixes (`0439e10`):** Split node-builder deps from `layout.viewports` + preserved selection across zoom/pan; wired React Flow `onDelete` to Zustand `deleteNodes`/`deleteEdge`; widened `lib.rs` write cooldown (`1200 ms`) + `pendingGraphSave` guard; added `crates/bloxd-cli/src/mcp_shim.rs` (`bloxd-mcp.exe`) + `scripts/setup-mcp-dev.ps1` + Git `post-commit` auto-build hook.
+- **Latest HEAD base:** `d76f61a`, adding the isolated `Proposals & Staging` tab, code completeness checks, topology-triggered Auto-Layout, and OpenCode QA fixes (`pnpm build` — 87 modules, `cargo test --workspace` — 15 tests, `cargo build -p bloxd-desktop` passing; E2E verified with `opencode/deepseek-v4.1-flash-free`).
+- **Canvas Navigation, Layering & Zoom (`d76f61a`):** Middle-mouse pan across cards/containers without Inspector false-triggers; `elevateNodesOnSelect={false}` + z-index layering keeping wires visible; tighter ELK spacing (`layout.ts`); `0.04..6` Canvas zoom (`0.05..6` Graph).
+- **Canvas State & Watcher Fixes (`0439e10`):** Split node-builder deps from `layout.viewports` + preserved selection across zoom/pan; wired `onDelete` to Zustand; widened `lib.rs` write cooldown (`1200 ms`) + `pendingGraphSave`; added `mcp_shim.rs` + `setup-mcp-dev.ps1` + Git `post-commit` hook.
 
 ## 5. Active Planning Thread (Next Session Hit-List)
 
 Remaining items to verify or schedule next (before visual/UI overhaul):
-1. **Ghost-Node layout watch during Crystallize:** Keep an eye on `auto_place_missing_nodes` / parent-child layout across multi-node Ghost proposals if more edge cases show up in complex graphs.
-2. **Zoom-out ceiling feedback:** Confirm whether `minZoom={0.04}` (`0.05` in Graph view) feels deep enough for large graphs.
-3. **Visual & Design-System Overhaul (Parked):** Dedicated typography, surface hierarchy, and theme pass once core functionality is complete.
+1. **Live Tauri test of `Proposals` & `Check Code %` flow:** Verify `Crystallize` → `Proposals` tab → `Check Code %` / `Deep Verify (AI)` → auto-graduation onto Main in the live desktop window.
+2. **Visual & Design-System Overhaul (Parked):** Dedicated typography, surface hierarchy, and theme pass once core functionality is verified.
 
 ## 6. Long-Term Vision Parking Lot
 

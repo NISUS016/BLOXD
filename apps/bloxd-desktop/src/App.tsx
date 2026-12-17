@@ -10,6 +10,7 @@ import {
 } from "./bindings";
 import { ArchitectureCanvas } from "./canvas/ArchitectureCanvas";
 import { ObsidianGraph } from "./canvas/ObsidianGraph";
+import { ProposalsCanvas } from "./canvas/ProposalsCanvas";
 import { AddNodeModal } from "./components/AddNodeModal";
 import { Breadcrumbs } from "./components/Breadcrumbs";
 import { CommandPalette } from "./components/CommandPalette";
@@ -254,6 +255,8 @@ export function App() {
         <div className="flex min-h-0 flex-1">
           {viewMode === "graph" ? (
             <ObsidianGraph />
+          ) : viewMode === "proposals" ? (
+            <ProposalsCanvas />
           ) : (
             <ArchitectureCanvas />
           )}
